@@ -4,13 +4,20 @@
   --av-l: 84%; --av-t: 26%;
   --r: 14px; color-scheme: light;
 }
+/* Tema: automàtic (segueix el sistema), o forçat amb data-theme="light|dark" a <html> */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #141716; --card: #1e2221; --fg: #e9ece9; --muted: #9aa29e; --line: #2f3633;
     --acc: #5cc2a3; --acc-fg: #08231b; --acc-soft: #1d3a31; --danger: #ff8a80;
     --av-l: 30%; --av-t: 86%;
     color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #141716; --card: #1e2221; --fg: #e9ece9; --muted: #9aa29e; --line: #2f3633;
+  --acc: #5cc2a3; --acc-fg: #08231b; --acc-soft: #1d3a31; --danger: #ff8a80;
+  --av-l: 30%; --av-t: 86%;
+  color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg);

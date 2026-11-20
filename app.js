@@ -590,15 +590,37 @@ async function importAll() {
   toast('Còpia importada');
   route();
 }
+/* ---------- Tema ---------- */
+const THEMES = { auto: 'Automàtic (com el sistema)', light: 'Clar', dark: 'Fosc' };
+const isDark = () => document.documentElement.dataset.theme === 'dark'
+  || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+function applyTheme(t) {
+  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  $('meta[name="theme-color"]').content = isDark() ? '#141716' : '#1f6f5c';
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { applyTheme(lsGet('theme')); if (location.hash === '#/mapa') route(); });
+applyTheme(lsGet('theme'));
+
+async function themeMenu() {
+  const cur = lsGet('theme') || 'auto';
+  const k = await sheet('Tema', Object.entries(THEMES).map(([k, label]) => ({ k, label: (k === cur ? '✓ ' : '　 ') + label })));
+  if (!k) return;
+  lsSet('theme', k); applyTheme(k);
+  if (location.hash === '#/mapa') route();
+}
+
 async function mainMenu() {
   const last = +lsGet('lastExport');
   const note = `Les dades només es guarden en aquest dispositiu i navegador. Fes còpies de tant en tant per no perdre-les.
     <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
   const k = await sheet('Gossip', [
     { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
-    { k: 'imp', label: '⬇︎ Importa una còpia' }], note);
+    { k: 'imp', label: '⬇︎ Importa una còpia' },
+    { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` }], note);
   if (k === 'exp') exportAll();
   if (k === 'imp') importAll();
+  if (k === 'theme') themeMenu();
 }
 
 /* ---------- Mapa de relacions ---------- */
@@ -617,7 +639,7 @@ function renderGraph() {
   const cv = $('#cv'), ctx = cv.getContext('2d'), bar = $('.bar');
   const cs = getComputedStyle(document.documentElement);
   const C = Object.fromEntries(['fg', 'muted', 'line', 'acc', 'acc-soft', 'card', 'bg'].map(k => [k, cs.getPropertyValue('--' + k).trim()]));
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = isDark();
 
   const N = [...S.nodes.values()].map(n => {
     const p = pos.get(n.id);
