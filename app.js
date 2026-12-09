@@ -987,7 +987,8 @@ function renderGraph() {
       ctx.fill();
       if (o.img) {
         ctx.clip();
-        const s = Math.max(o.r * 2 / o.img.width, o.r * 2 / o.img.height);
+        // persones: omplen el cercle; llocs: foto sencera dins el quadrat
+        const s = (isP(o.n) ? Math.max : Math.min)(o.r * 2 / o.img.width, o.r * 2 / o.img.height);
         ctx.drawImage(o.img, o.x - o.img.width * s / 2, o.y - o.img.height * s / 2, o.img.width * s, o.img.height * s);
       } else if (isP(o.n)) {
         const h = hue(o.n.id), t = o.n.name?.trim();

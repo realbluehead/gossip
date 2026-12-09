@@ -70,6 +70,8 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 16px calc(100px + env(saf
   background: hsl(var(--h) 42% var(--av-l)); color: hsl(var(--h) 45% var(--av-t)); }
 .av img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .av.grp { border-radius: 12px; background: var(--acc-soft); font-size: 22px; }
+/* Les fotos de llocs es veuen senceres (sense retallar), amb el fons omplint el que sobra */
+.av.grp img { object-fit: contain; }
 .av.xs { width: 24px; height: 24px; font-size: 10px; box-shadow: 0 0 0 2px var(--card); }
 .av.sm { width: 36px; height: 36px; font-size: 14px; }
 .av.grp.sm { font-size: 18px; border-radius: 10px; }
