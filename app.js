@@ -324,6 +324,7 @@ function renderHome() {
   $('#qf').onsubmit = e => { e.preventDefault(); submitQuick(); };
   const qt = $('#qt');
   qt.oninput = () => showValSugg();
+  qt.onpaste = onQuickPaste;
   qt.onblur = () => setTimeout(() => { if (suggMode === 'val') hideSugg(); }, 150);
   qt.onkeydown = e => {
     if (suggMode !== 'val' || $('#sugg').hidden || !sugg.length) return;
@@ -391,6 +392,7 @@ function drawActor() {
   box.innerHTML = `<input id="qa" class="qwho" enterkeyhint="next" placeholder="Qui?" aria-label="Qui o quin lloc" autocomplete="off">`;
   const qa = $('#qa');
   qa.oninput = () => showSugg();
+  qa.onpaste = onQuickPaste;
   qa.onfocus = () => showSugg();
   qa.onblur = () => setTimeout(() => { if (suggMode === 'actor') hideSugg(); }, 150);
   qa.onkeydown = e => {
@@ -478,6 +480,96 @@ function submitQuick() {
   if (m) setField(n, m[1].trim().replace(/^\p{Ll}/u, c => c.toUpperCase()), m[2].trim());
   else addEntry(n, { text }, false);
   qt.value = ''; qt.focus();
+}
+
+/* ---------- Enganxar text de diverses línies a la línia ràpida ----------
+   Cada bloc (separat per una línia en blanc) és d'una persona o lloc:
+     Jordi                    ← primera línia: de qui parla (si no n'hi ha cap de triada a dalt)
+     Professió: taxista       ← «Clau: valor» → dada de la fitxa
+     Lloc: Bar Manolo, Gimnàs ← «Lloc:» / «Grup:» → el relaciona amb aquests llocs
+     Diu que té un gos        ← la resta → una nota                                       */
+const PASTE_FIELD = /^([^:\n]{1,30}):\s*(\S.*)$/;
+const PLACE_KEYS = new Set(['lloc', 'llocs', 'grup', 'grups']);
+const capFirst = s => s.replace(/^\p{Ll}/u, c => c.toUpperCase());
+const findByName = (txt, kind) => {
+  const q = norm(txt.trim());
+  return [...S.nodes.values()].find(n => (!kind || n.kind === kind) && [n.name, n.alias].some(s => s && norm(s.trim()) === q));
+};
+
+function onQuickPaste(e) {
+  const text = e.clipboardData?.getData('text') || '';
+  if (!/\n\s*\S/.test(text.trim())) return; // una sola línia: s'enganxa normal
+  e.preventDefault();
+  hideSugg();
+  pasteDialog(parsePaste(text));
+}
+function parsePaste(text) {
+  const blocks = text.replace(/\r/g, '').split(/\n\s*\n/)
+    .map(b => b.split('\n').map(l => l.trim()).filter(Boolean)).filter(b => b.length);
+  const cur = qActor && S.nodes.get(qActor);
+  return blocks.map(lines => {
+    let actor = null;
+    const useCur = cur && blocks.length === 1;
+    if (!useCur && !PASTE_FIELD.test(lines[0]) && lines[0].length <= 60) {
+      const t = lines.shift(), found = findByName(t);
+      actor = found ? { node: found } : { create: 'person', text: t };
+    } else if (cur) actor = { node: cur };
+    const items = [], note = [];
+    for (const l of lines) {
+      const m = l.match(PASTE_FIELD);
+      if (!m) { note.push(l); continue; }
+      const k = capFirst(m[1].trim()), v = m[2].trim();
+      if (PLACE_KEYS.has(norm(k))) {
+        for (const name of v.split(/[,;]/).map(s => s.trim()).filter(Boolean))
+          items.push({ type: 'place', name, node: findByName(name, 'group') });
+      } else items.push({ type: 'field', k, v });
+    }
+    if (note.length) items.push({ type: 'note', text: note.join('\n') });
+    return { actor, items };
+  });
+}
+function pasteDialog(plan) {
+  resetDlg();
+  const head = a => !a ? `<p class="pwarn">No sé de qui és: tria primer a dalt de qui parles, o posa el nom a la primera línia.</p>`
+    : a.node ? `${avatar(a.node, 'sm')}<b>${nameHTML(a.node)}</b>`
+      : `<span class="av sm snew">＋</span><b>${esc(a.text)}</b><small class="muted">persona nova</small>`;
+  const item = it => it.type === 'field' ? `<span class="evk">${esc(it.k)}:</span> ${esc(it.v)}`
+    : it.type === 'place' ? `📍 ${esc(it.node ? nameOf(it.node) : it.name)}${it.node ? '' : ' <small class="muted">(lloc nou)</small>'}`
+      : `📝 <span class="evt">${esc(it.text)}</span>`;
+  dlg.innerHTML = `<div class="paste"><div class="row"><h3 class="grow">Text enganxat</h3><button class="icon-btn sm" data-k="close" aria-label="Tanca">✕</button></div>
+    <div class="pblocks">${plan.map((b, bi) => `<div class="pblock">
+      ${b.actor ? `<label class="pchk phead"><input type="checkbox" data-b="${bi}" checked>${head(b.actor)}</label>` : head(null)}
+      ${b.items.map((it, ii) => `<label class="pchk"><input type="checkbox" data-b="${bi}" data-i="${ii}" ${b.actor ? 'checked' : 'disabled'}><span>${item(it)}</span></label>`).join('')
+        || '<p class="muted pnone">Res més a afegir.</p>'}</div>`).join('')}</div>
+    <p class="muted phint">«Clau: valor» → dada · «Lloc: …» → relació amb el lloc · la resta → nota</p>
+    <div class="actions"><button class="btn primary" data-k="ok">Afegeix</button><button class="btn ghost" data-k="close">Cancel·la</button></div></div>`;
+  hydrate(dlg);
+  dlg.onclick = e => {
+    const k = e.target.closest('[data-k]')?.dataset.k;
+    if (e.target === dlg || k === 'close') return dlg.close();
+    if (k !== 'ok') return;
+    const on = (bi, ii) => $(`input[data-b="${bi}"]${ii === undefined ? ':not([data-i])' : `[data-i="${ii}"]`}`, dlg)?.checked;
+    let last = null, count = 0;
+    plan.forEach((b, bi) => {
+      if (!b.actor || !on(bi)) return;
+      const n = b.actor.node || createNode(b.actor.create, nameOrAlias(b.actor.text));
+      last = n;
+      b.items.forEach((it, ii) => {
+        if (!on(bi, ii)) return;
+        count++;
+        if (it.type === 'field') setField(n, it.k, it.v);
+        else if (it.type === 'note') addEntry(n, { text: it.text }, false);
+        else {
+          const g = it.node && S.nodes.has(it.node.id) ? it.node : (findByName(it.name, 'group') || createNode('group', { name: it.name }));
+          addLink(n.id, g.id);
+        }
+      });
+    });
+    dlg.close();
+    if (last && plan.length === 1) { qActor = last.id; drawActor(); }
+    toast(`${count} ${count === 1 ? 'cosa afegida' : 'coses afegides'}`);
+  };
+  dlg.showModal();
 }
 
 const dayKey = t => toDateInput(t);

@@ -171,6 +171,19 @@ dialog::backdrop { background: #0009; }
 .sheet .opt.danger { color: var(--danger); }
 .sheet .opt.cancel { text-align: center; background: none; color: var(--muted); }
 
+.paste { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.paste h3 { margin: 0; font-size: 18px; }
+.pblocks { display: flex; flex-direction: column; gap: 10px; max-height: 58vh; overflow: auto; }
+.pblock { border: 1px solid var(--line); border-radius: 12px; padding: 6px; background: var(--bg); }
+.pchk { display: flex; align-items: flex-start; gap: 10px; padding: 8px 6px; border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.pchk input { width: 20px; height: 20px; flex: none; margin: 1px 0 0; accent-color: var(--acc); }
+.pchk:has(input:not(:checked)) > :not(input) { opacity: .45; }
+.phead { align-items: center; border-bottom: 1px solid var(--line); border-radius: 8px 8px 0 0; }
+.phead b { flex: 1; min-width: 0; }
+.pblock:has(.phead input:not(:checked)) .pchk:not(.phead) { opacity: .4; pointer-events: none; }
+.pwarn { margin: 4px 6px 8px; color: var(--danger); font-size: 14px; }
+.pnone, .phint { margin: 4px 6px; font-size: 13px; }
+
 dialog.viewer { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; background: #000; }
 dialog.viewer .vwrap { display: flex; flex-direction: column; height: 100%; }
 dialog.viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
