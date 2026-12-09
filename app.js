@@ -340,8 +340,8 @@ function renderHome() {
 
 // Després de «Clau:», suggereix els valors que ja has fet servir per a aquesta clau
 function showValSugg() {
-  const m = $('#qt').value.match(FIELD_RE);
-  if (!m) { if (suggMode === 'val') { sugg = []; hideSugg(); } return; }
+  const txt = $('#qt').value, m = txt.match(FIELD_RE);
+  if (!m) return showKeySugg(txt);
   const key = norm(m[1].trim()), q = norm(m[2].trim());
   const seen = new Map();
   for (const n of S.nodes.values()) for (const f of n.fields) {
@@ -354,6 +354,25 @@ function showValSugg() {
     .filter(([k]) => k !== q && (!q || k.startsWith(q) || k.split(/\s+/).some(w => w.startsWith(q)) || k.includes(q)))
     .sort((a, b) => (b[0].startsWith(q) - a[0].startsWith(q)) || b[1].count - a[1].count || a[0].localeCompare(b[0]))
     .slice(0, 6).map(([, v]) => v);
+  suggMode = 'val'; suggIdx = -1;
+  paintSugg();
+}
+// Abans dels dos punts: suggereix les claus que ja existeixen (i les habituals, al final)
+function showKeySugg(txt) {
+  const q = norm(txt.trim());
+  if (!q || txt.length > 30 || txt.includes('\n')) { if (suggMode === 'val') { sugg = []; hideSugg(); } return; }
+  const actor = qActor && S.nodes.get(qActor);
+  const keys = new Map();
+  for (const n of S.nodes.values()) for (const f of n.fields) {
+    const k = f.k.trim(); if (!k) continue;
+    const cur = keys.get(norm(k)) || { key: k, count: 0 };
+    cur.count++; keys.set(norm(k), cur);
+  }
+  for (const k of (actor && !isP(actor) ? GROUP_KEYS : PERSON_KEYS)) if (!keys.has(norm(k))) keys.set(norm(k), { key: k, count: 0 });
+  sugg = [...keys.entries()]
+    .filter(([k]) => k.startsWith(q) || k.split(/\s+/).some(w => w.startsWith(q)))
+    .sort((a, b) => (b[0].startsWith(q) - a[0].startsWith(q)) || b[1].count - a[1].count || a[0].localeCompare(b[0]))
+    .slice(0, 5).map(([, v]) => v);
   suggMode = 'val'; suggIdx = -1;
   paintSugg();
 }
@@ -408,6 +427,8 @@ function paintSugg() {
   if (!sugg.length) { box.hidden = true; return; }
   box.innerHTML = sugg.map((s, i) => `<button type="button" class="sitem ${i === suggIdx ? 'on' : ''}" data-si="${i}">${s.node
     ? `${avatar(s.node, 'sm')}<span><b>${nameHTML(s.node)}</b><small>${esc(subline(s.node))}</small></span>`
+    : s.key !== undefined
+      ? `<span class="sval"><b>${esc(s.key)}:</b><small>${s.count ? `${s.count} ${s.count === 1 ? 'fitxa' : 'fitxes'}` : 'suggerida'}</small></span>`
     : s.val !== undefined
       ? `<span class="sval"><b>${esc(s.val)}</b><small>${s.count} ${s.count === 1 ? 'fitxa' : 'fitxes'}</small></span>`
       : `<span class="av sm ${s.create === 'group' ? 'grp' : ''} snew">＋</span><span><b>${s.create === 'person' ? 'Persona nova' : 'Lloc o grup nou'}: «${esc(s.text)}»</b></span>`}</button>`).join('');
@@ -422,6 +443,12 @@ const nameOrAlias = t => (/^\p{Ll}/u.test(t) ? { alias: t } : { name: t });
 
 function chooseSugg(i) {
   const s = sugg[i]; if (!s) return;
+  if (s.key !== undefined) {
+    const qt = $('#qt');
+    qt.value = `${s.key}: `; qt.focus();
+    showValSugg();
+    return;
+  }
   if (s.val !== undefined) {
     const qt = $('#qt'), m = qt.value.match(FIELD_RE);
     qt.value = `${m ? m[1].trim() : ''}: ${s.val}`;
