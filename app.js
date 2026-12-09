@@ -36,18 +36,44 @@ function openDB() {
       for (const s of ['nodes', 'entries', 'links', 'blobs', 'log'])
         if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s, { keyPath: 'id' });
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      const d = r.result;
+      // Una versió nova de l'app (en una altra pestanya) vol actualitzar la base de dades:
+      // cedim la connexió i recarreguem per agafar el codi nou.
+      d.onversionchange = () => {
+        d.close(); if (db === d) db = null;
+        toast('Hi ha una versió nova de Gossip. Recarregant…');
+        setTimeout(() => location.reload(), 1200);
+      };
+      d.onclose = () => { if (db === d) db = null; }; // tancada pel navegador
+      res(d);
+    };
     r.onerror = () => rej(r.error);
   });
 }
-function tx(store, mode, fn) {
-  return new Promise((res, rej) => {
-    const t = db.transaction(store, mode);
-    const req = fn(t.objectStore(store));
-    t.oncomplete = () => res(req && 'result' in req ? req.result : undefined);
-    t.onerror = () => rej(t.error);
-  });
+let dbOpening = null;
+async function getDB() {
+  if (!db) db = await (dbOpening ||= openDB().finally(() => { dbOpening = null; }));
+  return db;
 }
+// Si la connexió s'ha tancat pel camí, es torna a obrir i es reintenta un cop
+async function tx(store, mode, fn, retry = true) {
+  const d = await getDB();
+  try {
+    return await new Promise((res, rej) => {
+      const t = d.transaction(store, mode);
+      const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req && 'result' in req ? req.result : undefined);
+      t.onerror = t.onabort = () => rej(t.error);
+    });
+  } catch (err) {
+    if (retry && err?.name === 'InvalidStateError') { if (db === d) db = null; return tx(store, mode, fn, false); }
+    throw err;
+  }
+}
+addEventListener('unhandledrejection', e => {
+  if (e.reason?.name?.match(/InvalidState|Abort|QuotaExceeded|Unknown/)) toast('No s\'ha pogut desar. Recarrega l\'app i torna-ho a provar.');
+});
 const put = (s, v) => tx(s, 'readwrite', st => st.put(v));
 const del = (s, id) => tx(s, 'readwrite', st => st.delete(id));
 const getAll = s => tx(s, 'readonly', st => st.getAll());
@@ -1202,7 +1228,7 @@ addEventListener('hashchange', () => { inApp = true; route(); });
 
 (async function init() {
   try {
-    db = await openDB();
+    await getDB();
     await loadAll();
     if (needBackfill) await storeEvents(backfillEvents([...S.nodes.values()], [...S.entries.values()], [...S.links.values()]));
   } catch (err) {
