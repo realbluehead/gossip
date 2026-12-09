@@ -282,7 +282,6 @@ function renderHome() {
   const people = S.nodes.size - groups;
   app.innerHTML = `
     <header class="bar"><h1>Gossip</h1><div class="sp"></div>
-      <button class="icon-btn" data-act="ai" aria-label="Escriu el que has sabut">✍️</button>
       <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
       <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></header>
     <main>
@@ -395,7 +394,6 @@ function renderNode(id) {
 
   app.innerHTML = `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Enrere">${ICON.back}</button>
       <h2 class="grow ell" id="ttl">${esc(nameOf(n))}</h2>
-      <button class="icon-btn" data-act="ai" aria-label="Escriu el que has sabut">✍️</button>
       <button class="icon-btn" data-act="node-menu" aria-label="Opcions">${ICON.more}</button></header>
     <main class="node">${hero}${body}</main>`;
   hydrate(app);
@@ -415,7 +413,6 @@ document.addEventListener('click', async e => {
   switch (t.dataset.act) {
     case 'back': goBack(); break;
     case 'menu': return mainMenu();
-    case 'ai': return aiDialog(curId);
     case 'new': {
       if (homeTab === 'people') { const p = createNode('person'); location.hash = '#/n/' + p.id; return; }
       const r = await form('Nou lloc o grup', [
@@ -593,225 +590,6 @@ async function importAll() {
   toast('Còpia importada');
   route();
 }
-/* ---------- Escriure en text lliure → canvis proposats per Claude ---------- */
-const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.14.0/+esm';
-const AI_MODEL = 'claude-opus-5-5';
-
-const OPS_SCHEMA = {
-  type: 'object', additionalProperties: false, required: ['summary', 'ops'],
-  properties: {
-    summary: { type: 'string' },
-    ops: {
-      type: 'array',
-      items: {
-        type: 'object', additionalProperties: false,
-        required: ['type', 'target', 'name', 'alias', 'emoji', 'fields', 'text', 'other', 'label'],
-        properties: {
-          type: { type: 'string', enum: ['create_person', 'create_group', 'update', 'note', 'link'] },
-          target: { type: 'string' }, name: { type: 'string' }, alias: { type: 'string' }, emoji: { type: 'string' },
-          fields: {
-            type: 'array',
-            items: { type: 'object', additionalProperties: false, required: ['k', 'v'], properties: { k: { type: 'string' }, v: { type: 'string' } } },
-          },
-          text: { type: 'string' }, other: { type: 'string' }, label: { type: 'string' },
-        },
-      },
-    },
-  },
-};
-
-const AI_SYSTEM = `Ets l'ajudant de Gossip, una llibreta personal on l'usuari apunta el que sap de la gent que es troba (al bar, al gimnàs, a la feina…) i com es relacionen.
-L'usuari t'escriu, en llenguatge natural, coses que ha vist o sentit. Converteix-ho en canvis sobre les fitxes existents.
-
-Tipus d'operació (camp "type"); els camps que no facis servir, deixa'ls buits ("" o []):
-- create_person: persona nova. "target" = una referència nova inventada ("n1", "n2"…). Omple "name" si se'n sap el nom; si no, "alias" amb com la reconeix l'usuari («el del bigoti»). "fields" amb les dades estables que se'n sàpiguen.
-- create_group: lloc o grup nou. "target" = referència nova ("n3"…), "name", "emoji" (un sol emoji que el representi), "alias" amb una descripció breu si escau, "fields" (Adreça, Horari…).
-- update: canvia una fitxa existent o nova ("target"). "name"/"alias" només si canvien (si no, ""). "fields": dades a afegir o corregir; si la clau ja existeix se'n substitueix el valor.
-- note: afegeix una nota a la fitxa "target": "text" amb el fet o l'anècdota, ben redactat en català i en una frase o dues.
-- link: relaciona "target" amb "other" (persona–lloc, persona–persona o lloc–lloc). "label" curt: el paper al lloc (cambrer, client habitual…) o la relació entre persones (germans, parella, companys de feina…). Si la relació ja existeix, torna-la a enviar només si cal canviar-ne l'etiqueta.
-
-Regles:
-- Les fitxes existents tenen referències com [p3] (persones) i [g1] (llocs i grups). Fes-les servir quan el text parli clarament d'algú que ja hi és: per nom, per com el reconeix l'usuari o pel context (lloc, relacions, dades). No dupliquis gent.
-- Si dubtes de si és una persona existent, crea'n una de nova i explica el dubte al resum.
-- Dades estables (professió, edat, on viu, d'on és, parella, fills, aficions, equip…) van a "fields", amb claus curtes en català i coherents amb les que ja existeixen. Fets puntuals, anècdotes o coses dites un dia concret van a "note".
-- Quan sàpigues el nom d'algú que fins ara era «el del bigoti», fes un update amb "name" i conserva l'alias.
-- No t'inventis res que el text no digui. No posis dades a fitxes on no toquen.
-- "summary": una o dues frases en català explicant què has entès i qualsevol dubte.`;
-
-function aiContext(focusId) {
-  const ref = new Map(); let np = 0, ng = 0;
-  const all = [...S.nodes.values()].sort((a, b) => a.created - b.created);
-  for (const n of all) ref.set(n.id, isP(n) ? `p${++np}` : `g${++ng}`);
-  const line = n => {
-    const parts = [`[${ref.get(n.id)}]`];
-    if (!isP(n)) parts.push(n.emoji || '📍');
-    parts.push(`nom: "${n.name || ''}"`);
-    if (n.alias) parts.push(`${isP(n) ? 'com el/la reconec' : 'descripció'}: "${n.alias}"`);
-    const fs = n.fields.filter(f => f.k && f.v).map(f => `${f.k}=${f.v}`);
-    if (fs.length) parts.push(`dades: ${fs.join('; ')}`);
-    const ls = linksOf(n.id).map(x => `${ref.get(x.other.id)}${x.link.label ? ` (${x.link.label})` : ''}`);
-    if (ls.length) parts.push(`relacionat amb: ${ls.join(', ')}`);
-    const notes = entriesOf(n.id).filter(e => e.text).slice(0, 3).map(e => e.text.slice(0, 140).replace(/\s+/g, ' '));
-    if (notes.length) parts.push(`notes recents: ${notes.map(t => `«${t}»`).join(' ')}`);
-    return parts.join(' · ');
-  };
-  const groups = all.filter(n => !isP(n)).map(line), people = all.filter(isP).map(line);
-  let txt = `Avui és ${new Date().toLocaleDateString('ca', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.\n\n`
-    + `LLOCS I GRUPS:\n${groups.join('\n') || '(cap)'}\n\nPERSONES:\n${people.join('\n') || '(cap)'}\n`;
-  if (focusId && ref.has(focusId)) txt += `\nL'usuari està mirant la fitxa [${ref.get(focusId)}]: si el text no diu de qui parla, probablement és d'aquesta.\n`;
-  const back = new Map([...ref].map(([id, r]) => [r, id]));
-  return { txt, back };
-}
-
-async function askClaude(text, focusId) {
-  const { default: Anthropic } = await import(SDK_URL);
-  const client = new Anthropic({ apiKey: lsGet('apiKey'), dangerouslyAllowBrowser: true });
-  const { txt, back } = aiContext(focusId);
-  try {
-    const res = await client.beta.messages.create({
-      model: AI_MODEL,
-      max_tokens: 16000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: OPS_SCHEMA } },
-      system: AI_SYSTEM,
-      messages: [{ role: 'user', content: `${txt}\n---\nEl que l'usuari ha escrit:\n${text}` }],
-    });
-    if (res.stop_reason === 'refusal') throw new Error('Claude no ha volgut processar aquest text.');
-    if (res.stop_reason === 'max_tokens') throw new Error('La resposta era massa llarga. Prova amb un text més curt.');
-    const out = res.content.find(b => b.type === 'text')?.text;
-    if (!out) throw new Error('Resposta buida.');
-    return { plan: JSON.parse(out), back };
-  } catch (err) {
-    if (err instanceof Anthropic.AuthenticationError) throw new Error('La clau de l\'API no és vàlida. Canvia-la al menú ⋯.');
-    if (err instanceof Anthropic.PermissionDeniedError) throw new Error('Aquesta clau no té permís per fer servir el model.');
-    if (err instanceof Anthropic.RateLimitError) throw new Error('Massa peticions seguides. Espera un moment i torna-ho a provar.');
-    if (err instanceof Anthropic.APIConnectionError) throw new Error('No hi ha connexió amb Claude. Comprova internet.');
-    if (err instanceof Anthropic.APIError) throw new Error(`Error de l'API (${err.status ?? '?'}): ${err.message}`);
-    throw err;
-  }
-}
-
-async function askKey() {
-  const r = await form('Clau de l\'API de Claude', [{
-    name: 'key', label: 'Crea-la a platform.claude.com → API keys. Només es guarda en aquest dispositiu.',
-    type: 'password', value: lsGet('apiKey') || '', placeholder: 'sk-ant-…',
-  }]);
-  if (!r) return false;
-  const k = r.key.trim();
-  if (k) lsSet('apiKey', k); else { try { localStorage.removeItem('apiKey'); } catch {} }
-  return !!k;
-}
-
-function describeOps(plan, back) {
-  const label = new Map();
-  plan.ops.forEach(o => { if (o.type.startsWith('create_')) label.set(o.target, o.name || o.alias || 'sense nom'); });
-  const who = r => { const id = back.get(r); const n = id && S.nodes.get(id); return n ? nameOf(n) : label.get(r) ? `${label.get(r)} (nova)` : null; };
-  const fs = o => o.fields.filter(f => f.k).map(f => `${f.k}: ${f.v}`).join(' · ');
-  return plan.ops.map(o => {
-    switch (o.type) {
-      case 'create_person': return `➕ Persona nova: <b>${esc(o.name || o.alias || 'sense nom')}</b>${o.name && o.alias ? ` <i>(${esc(o.alias)})</i>` : ''}${fs(o) ? `<br><small>${esc(fs(o))}</small>` : ''}`;
-      case 'create_group': return `➕ Lloc nou: <b>${esc(o.emoji || '📍')} ${esc(o.name || o.alias)}</b>${fs(o) ? `<br><small>${esc(fs(o))}</small>` : ''}`;
-      case 'update': {
-        const ch = [o.name && `nom: ${o.name}`, o.alias && `es reconeix com: ${o.alias}`, fs(o)].filter(Boolean).join(' · ');
-        return who(o.target) && ch ? `✎ <b>${esc(who(o.target))}</b><br><small>${esc(ch)}</small>` : null;
-      }
-      case 'note': return who(o.target) && o.text ? `📝 <b>${esc(who(o.target))}</b>: ${esc(o.text)}` : null;
-      case 'link': return who(o.target) && who(o.other) ? `🔗 <b>${esc(who(o.target))}</b> ↔ <b>${esc(who(o.other))}</b>${o.label ? ` <small>(${esc(o.label)})</small>` : ''}` : null;
-    }
-    return null;
-  });
-}
-
-function applyOps(ops, back) {
-  const ids = new Map(back);
-  const node = r => S.nodes.get(ids.get(r));
-  let n = 0;
-  for (const o of ops.filter(o => o.type.startsWith('create_'))) {
-    const kind = o.type === 'create_person' ? 'person' : 'group';
-    const created = createNode(kind, {
-      name: o.name.trim(), alias: o.alias.trim(),
-      fields: o.fields.filter(f => f.k.trim()).map(f => ({ k: f.k.trim(), v: f.v.trim() })),
-      ...(kind === 'group' ? { emoji: o.emoji.trim() || '📍' } : {}),
-    });
-    ids.set(o.target, created.id); n++;
-  }
-  for (const o of ops) {
-    const t = node(o.target);
-    if (!t) continue;
-    if (o.type === 'update') {
-      if (o.name.trim()) t.name = o.name.trim();
-      if (o.alias.trim()) t.alias = o.alias.trim();
-      for (const f of o.fields) {
-        if (!f.k.trim()) continue;
-        const cur = t.fields.find(x => norm(x.k) === norm(f.k));
-        if (cur) cur.v = f.v.trim(); else t.fields.push({ k: f.k.trim(), v: f.v.trim() });
-      }
-      saveNode(t); n++;
-    } else if (o.type === 'note' && o.text.trim()) {
-      const en = { id: uid(), node: t.id, text: o.text.trim(), photo: null, date: now() };
-      S.entries.set(en.id, en); put('entries', en); saveNode(t); n++;
-    } else if (o.type === 'link') {
-      const other = node(o.other);
-      if (!other || other.id === t.id) continue;
-      const ex = linksOf(t.id).find(x => x.other.id === other.id);
-      if (ex) { if (o.label.trim()) { ex.link.label = o.label.trim(); put('links', ex.link); } }
-      else addLink(t.id, other.id, o.label.trim());
-      n++;
-    }
-  }
-  return n;
-}
-
-async function aiDialog(focusId) {
-  if (!lsGet('apiKey') && !(await askKey())) return;
-  const focus = focusId && S.nodes.get(focusId);
-  resetDlg();
-  let state = 'write', plan = null, back = null, rows = [];
-  const draft = lsGet('aiDraft') || '';
-  dlg.innerHTML = `<div class="dform ai">
-    <div class="row"><h3 class="grow">✍️ Què has sabut?</h3><button class="icon-btn sm" data-k="close" aria-label="Tanca">✕</button></div>
-    <div class="ai-body"><textarea id="aiText" placeholder="${focus ? `Sobre ${esc(nameOf(focus))} o qui sigui…` : '«Avui al Bar Manolo el del bigoti ha dit que es diu Jordi i que és taxista. La cambrera nova és la seva neboda.»'}">${esc(draft)}</textarea></div>
-    <p class="ai-msg muted"></p>
-    <div class="actions"><button class="btn primary" data-k="go">Analitza</button><button class="btn ghost" data-k="close">Cancel·la</button></div></div>`;
-  const body = $('.ai-body', dlg), msg = $('.ai-msg', dlg), go = $('[data-k=go]', dlg), ta = $('#aiText', dlg);
-  ta.oninput = () => lsSet('aiDraft', ta.value);
-  dlg.onclick = async e => {
-    const k = e.target.closest('[data-k]')?.dataset.k;
-    if (k === 'close') { if (state !== 'busy') dlg.close(); return; }
-    if (k !== 'go' || state === 'busy') return;
-    if (state === 'write') {
-      const text = ta.value.trim();
-      if (!text) return ta.focus();
-      state = 'busy'; go.disabled = true; go.textContent = 'Pensant…'; msg.textContent = 'Claude està llegint el text i les teves fitxes…';
-      try {
-        ({ plan, back } = await askClaude(text, focusId));
-        rows = describeOps(plan, back);
-        const shown = rows.map((h, i) => h && `<label class="aiop"><input type="checkbox" data-i="${i}" checked><span>${h}</span></label>`).filter(Boolean);
-        msg.textContent = '';
-        body.innerHTML = `<p class="ai-sum">${esc(plan.summary)}</p>${shown.length ? `<div class="aiops">${shown.join('')}</div>` : '<p class="muted">No hi ha cap canvi a fer.</p>'}`;
-        state = 'review'; go.textContent = shown.length ? 'Aplica els canvis' : 'Torna a escriure';
-        if (!shown.length) state = 'empty';
-      } catch (err) {
-        state = 'write'; go.textContent = 'Torna-ho a provar';
-        msg.textContent = err?.message || String(err);
-      }
-      go.disabled = false;
-    } else if (state === 'empty') {
-      dlg.close(); aiDialog(focusId);
-    } else if (state === 'review') {
-      const keep = new Set($$('.aiop input:checked', dlg).map(c => +c.dataset.i));
-      const n = applyOps(plan.ops.filter((o, i) => keep.has(i)), back);
-      try { localStorage.removeItem('aiDraft'); } catch {}
-      dlg.close();
-      toast(`${n} canvi${n === 1 ? '' : 's'} aplicat${n === 1 ? '' : 's'}`);
-      route();
-    }
-  };
-  dlg.showModal();
-  ta.focus();
-}
-
 /* ---------- Tema ---------- */
 const THEMES = { auto: 'Automàtic (com el sistema)', light: 'Clar', dark: 'Fosc' };
 const isDark = () => document.documentElement.dataset.theme === 'dark'
@@ -839,9 +617,7 @@ async function mainMenu() {
   const k = await sheet('Gossip', [
     { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
     { k: 'imp', label: '⬇︎ Importa una còpia' },
-    { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
-    { k: 'key', label: `🔑 Clau de l'API de Claude: ${lsGet('apiKey') ? 'posada' : 'no posada'}` }], note);
-  if (k === 'key') { if (await askKey()) toast('Clau desada en aquest dispositiu'); }
+    { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` }], note);
   if (k === 'exp') exportAll();
   if (k === 'imp') importAll();
   if (k === 'theme') themeMenu();
