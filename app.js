@@ -494,26 +494,44 @@ const hm = t => new Date(t).toLocaleTimeString('ca', { hour: '2-digit', minute: 
 function evHTML(e) {
   const n = S.nodes.get(e.node), o = e.other && S.nodes.get(e.other);
   const N = x => `<a href="#/n/${x.id}" class="evn">${nameHTML(x)}</a>`;
+  const K = t => `<span class="evk">${t}</span>`;
+  const was = old => old ? ` <small class="muted">(abans: ${esc(old)})</small>` : '';
+  if (e.type === 'delete') return `${K(e.kind === 'person' ? 'Persona eliminada:' : 'Lloc eliminat:')} <s>${esc(e.name)}</s>`;
+  if (!n) return null;
   switch (e.type) {
     case 'create': return `<span class="evtag">${isP(n) ? 'Persona nova' : 'Lloc nou'}</span> ${N(n)}`;
     case 'note': {
-      const en = e.entry && S.entries.get(e.entry);
-      const text = en ? en.text : e.text, photo = en ? en.photo : e.photo;
-      return `${N(n)} ${text ? `<span class="evt">${esc(text)}</span>` : ''}${photo ? `<img class="evph" data-blob="${photo}" alt="">` : ''}`;
+      const gone = e.entry && !S.entries.has(e.entry);
+      const en = !gone && e.entry && S.entries.get(e.entry);
+      const text = en ? en.text : e.text, photo = en ? en.photo : (gone ? null : e.photo);
+      const t = text ? `<span class="evt">${esc(text)}</span>` : (gone && e.photo ? K('(foto)') : '');
+      return `${N(n)} ${gone ? `<s class="gone">${t}</s>` : t}${photo ? `<img class="evph" data-blob="${photo}" alt="">` : ''}`;
     }
-    case 'field': return `${N(n)} <span class="evk">${esc(e.k)}:</span> ${esc(e.v)}`;
+    case 'note-edit': return `${N(n)} ${K('nota editada:')} <span class="evt">${esc(e.text)}</span>${e.moved ? ` <small class="muted">(ara amb data ${esc(dayLabel(e.moved))})</small>` : ''}`;
+    case 'note-del': return `${N(n)} ${K('nota esborrada:')} <s class="gone">${e.text ? `<span class="evt">${esc(e.text)}</span>` : ''}${e.hadPhoto ? ' (foto)' : ''}</s>`;
+    case 'field': return `${N(n)} ${K(esc(e.k) + ':')} ${esc(e.v)}${was(e.old)}${e.oldK ? ` <small class="muted">(abans es deia «${esc(e.oldK)}»)</small>` : ''}`;
+    case 'field-del': return `${N(n)} ${K('dada treta:')} <s class="gone">${esc(e.k)}${e.v ? `: ${esc(e.v)}` : ''}</s>`;
     case 'link': {
       if (!o) return null;
-      const label = (e.link && S.links.get(e.link)?.label) ?? e.text;
-      return `${N(n)} <span class="evk">↔</span> ${N(o)}${label ? ` <small class="muted">(${esc(label)})</small>` : ''}`;
+      const gone = e.link && !S.links.has(e.link);
+      const label = (!gone && e.link && S.links.get(e.link)?.label) || e.text;
+      const body = `${N(n)} ${K('↔')} ${N(o)}${label ? ` <small class="muted">(${esc(label)})</small>` : ''}`;
+      return gone ? `<s class="gone">${body}</s>` : body;
     }
-    case 'rename': return `${e.old ? `<span class="muted">${esc(e.old)}</span> ` : ''}<span class="evk">ara es diu</span> ${N(n)}`;
+    case 'link-label': return o ? `${N(n)} ${K('↔')} ${N(o)} ${K('ara:')} ${e.text ? esc(e.text) : '<i class="muted">sense etiqueta</i>'}${was(e.old)}` : null;
+    case 'unlink': return o ? `${K('Relació treta:')} <s class="gone">${N(n)} ↔ ${N(o)}${e.text ? ` (${esc(e.text)})` : ''}</s>` : null;
+    case 'rename': return `${e.old ? `<span class="muted">${esc(e.old)}</span> ` : ''}${K('ara es diu')} ${e.name ? `<a href="#/n/${n.id}" class="evn">${esc(e.name)}</a>` : N(n)}`;
+    case 'unname': return `${N(n)} ${K('ja no té nom')}${was(e.old)}`;
+    case 'alias': return `${N(n)} ${e.text ? `${K('es reconeix com')} «${esc(e.text)}»` : K('sense descripció')}${was(e.old)}`;
+    case 'photo': return `${N(n)} ${K('foto nova de la fitxa')}<img class="evph sm" data-blob="${e.photo}" alt="" onerror="this.remove()">`;
+    case 'photo-del': return `${N(n)} ${K('ha tret la foto de la fitxa')}`;
+    case 'emoji': return `${N(n)} ${K('icona nova:')} ${esc(e.text)}${was(e.old)}`;
   }
   return null;
 }
 function drawDiary() {
   const el = $('#diary'); if (!el) return;
-  const evs = [...S.log.values()].filter(e => S.nodes.has(e.node)).sort((a, b) => b.date - a.date);
+  const evs = [...S.log.values()].filter(e => S.nodes.has(e.node) || e.type === 'delete').sort((a, b) => b.date - a.date);
   if (!evs.length) {
     el.innerHTML = `<div class="empty"><b>El teu diari és buit</b>
       Escriu a dalt de qui parles («el del bigoti», «Bar Manolo»…) i prem Intro: si no existeix, es crea.
@@ -525,7 +543,7 @@ function drawDiary() {
     const body = evHTML(e); if (!body) continue;
     const k = dayKey(e.date), first = k !== last; last = k;
     html += `<div class="ev ${first ? 'first' : ''}"><div class="evd">${first ? `<b>${esc(dayLabel(e.date))}</b>` : ''}<span>${hm(e.date)}</span></div>
-      <a class="evav" href="#/n/${e.node}" tabindex="-1">${avatar(S.nodes.get(e.node), 'sm')}</a><div class="evb">${body}</div></div>`;
+      ${S.nodes.has(e.node) ? `<a class="evav" href="#/n/${e.node}" tabindex="-1">${avatar(S.nodes.get(e.node), 'sm')}</a>` : `<span class="av sm evgone">✕</span>`}<div class="evb">${body}</div></div>`;
   }
   if (evs.length > diaryLimit) html += `<button class="btn link more" data-act="more">Mostra'n més</button>`;
   el.innerHTML = html;
@@ -643,7 +661,9 @@ document.addEventListener('click', async e => {
       const l = S.links.get(t.dataset.link);
       const other = S.nodes.get(l.a === n.id ? l.b : l.a);
       if (!(await confirmDlg('Treure la relació?', `${esc(nameOf(n))} ↔ ${esc(nameOf(other))}. Les fitxes no s'esborren.`, 'Treu-la'))) return;
-      await removeLink(l.id); renderNode(n.id);
+      await removeLink(l.id);
+      logAct({ type: 'unlink', node: n.id, other: other.id, text: l.label, link: l.id });
+      renderNode(n.id);
       break;
     }
     case 'fadd': {
@@ -653,7 +673,12 @@ document.addEventListener('click', async e => {
       const inputs = $$(sel); inputs[inputs.length - 1]?.focus();
       break;
     }
-    case 'fdel': n.fields.splice(+t.dataset.i, 1); saveNode(n); renderNode(n.id); break;
+    case 'fdel': {
+      const [f] = n.fields.splice(+t.dataset.i, 1); saveNode(n);
+      if (f && (f.k.trim() || f.v.trim())) logAct({ type: 'field-del', node: n.id, k: f.k.trim(), v: f.v.trim() });
+      renderNode(n.id);
+      break;
+    }
     case 'note-add': {
       const ta = $('#note'), text = ta.value.trim();
       if (!text) { ta.focus(); return; }
@@ -677,16 +702,20 @@ document.addEventListener('click', async e => {
         { name: 'text', label: 'Text', type: 'textarea', value: en.text },
         { name: 'date', label: 'Data', type: 'date', value: toDateInput(en.date) }]);
       if (!r) return;
+      const oldText = en.text, oldDate = en.date;
       en.text = r.text.trim();
       if (r.date && r.date !== toDateInput(en.date)) en.date = new Date(r.date + 'T12:00').getTime();
-      await put('entries', en); renderNode(n.id);
+      await put('entries', en);
+      if (en.text !== oldText || en.date !== oldDate)
+        logAct({ type: 'note-edit', node: n.id, entry: en.id, text: en.text, old: oldText, ...(en.date !== oldDate ? { moved: en.date } : {}) });
+      renderNode(n.id);
       break;
     }
     case 'e-del': {
       if (!(await confirmDlg('Esborrar la nota?', 'No es pot desfer.', 'Esborra'))) return;
       const en = S.entries.get(t.dataset.e);
       S.entries.delete(en.id); await del('entries', en.id); await dropBlob(en.photo);
-      await dropLogFor('entry', en.id);
+      logAct({ type: 'note-del', node: n.id, text: en.text, hadPhoto: !!en.photo, entry: en.id });
       renderNode(n.id);
       break;
     }
@@ -696,7 +725,9 @@ document.addEventListener('click', async e => {
       if (k !== 'del') return;
       const extra = isP(n) ? '' : ' Les persones que hi ha no s\'esborren.';
       if (!(await confirmDlg(`Eliminar «${nameOf(n)}»?`, `S'esborraran totes les seves dades, notes i fotos.${extra} No es pot desfer.`))) return;
+      const snap = { name: nameOf(n), kind: n.kind, emoji: n.emoji };
       await deleteNode(n.id); curId = null;
+      logAct({ type: 'delete', node: n.id, ...snap });
       toast('Eliminat'); goBack();
       break;
     }
@@ -711,9 +742,10 @@ function addEntry(n, { text = '', photo = null }, rerender = true) {
 }
 function setField(n, k, v) {
   const cur = n.fields.find(f => norm(f.k) === norm(k));
+  const old = cur?.v.trim() || '';
   if (cur) cur.v = v; else n.fields.push({ k, v });
   saveNode(n);
-  logAct({ type: 'field', node: n.id, k, v });
+  logAct({ type: 'field', node: n.id, k, v, ...(old && old !== v ? { old } : {}) });
 }
 
 async function photoMenu(n) {
@@ -725,12 +757,16 @@ async function photoMenu(n) {
     const f = await pickFile(); if (!f) return;
     const id = await storeImage(f, 900); if (!id) return;
     const old = n.photo; n.photo = id; await saveNode(n); await dropBlob(old);
+    logAct({ type: 'photo', node: n.id, photo: id });
   } else if (k === 'rm') {
     const old = n.photo; n.photo = null; await saveNode(n); await dropBlob(old);
+    logAct({ type: 'photo-del', node: n.id });
   } else if (k === 'emoji') {
     const r = await form('Icona', [{ name: 'emoji', label: 'Un emoji', value: n.emoji }]);
     if (!r) return;
+    const old = n.emoji;
     n.emoji = r.emoji.trim() || '📍'; await saveNode(n);
+    if (n.emoji !== old) logAct({ type: 'emoji', node: n.id, text: n.emoji, old });
   } else return;
   renderNode(n.id);
 }
@@ -754,16 +790,29 @@ document.addEventListener('input', e => {
   }
 });
 // Al diari només hi va el resultat final d'una edició (quan surts del camp), no cada lletra
-document.addEventListener('focusin', e => { if (e.target.matches?.('[data-f="name"]')) e.target.dataset.orig = e.target.value; });
+document.addEventListener('focusin', e => {
+  if (e.target.matches?.('[data-f], [data-fk], [data-fv], [data-link]') && !('orig' in e.target.dataset)) e.target.dataset.orig = e.target.value;
+});
 document.addEventListener('change', e => {
   const el = e.target, n = curId && S.nodes.get(curId);
-  if (!n || dlg.contains(el)) return;
-  if (el.dataset.f === 'name' && el.value.trim() && el.value.trim() !== (el.dataset.orig || '').trim()) {
-    logAct({ type: 'rename', node: n.id, old: (el.dataset.orig || '').trim() || n.alias || '' });
-    el.dataset.orig = el.value;
-  } else if (el.hasAttribute('data-fv') || el.hasAttribute('data-fk')) {
-    const f = n.fields[+el.dataset.fi];
-    if (f?.k.trim() && f.v.trim()) logAct({ type: 'field', node: n.id, k: f.k.trim(), v: f.v.trim() });
+  if (!n || dlg.contains(el) || !('orig' in el.dataset)) return;
+  const val = el.value.trim(), old = el.dataset.orig.trim();
+  el.dataset.orig = el.value;
+  if (val === old) return;
+  if (el.dataset.f === 'name') {
+    logAct(val ? { type: 'rename', node: n.id, name: val, old: old || n.alias || '' } : { type: 'unname', node: n.id, old });
+  } else if (el.dataset.f === 'alias') {
+    logAct({ type: 'alias', node: n.id, text: val, old });
+  } else if (el.hasAttribute('data-fv')) {
+    const f = n.fields[+el.dataset.fi]; if (!f?.k.trim()) return;
+    logAct(val ? { type: 'field', node: n.id, k: f.k.trim(), v: val, ...(old ? { old } : {}) }
+      : { type: 'field-del', node: n.id, k: f.k.trim(), v: old });
+  } else if (el.hasAttribute('data-fk')) {
+    const f = n.fields[+el.dataset.fi]; if (!f?.v.trim()) return;
+    logAct({ type: 'field', node: n.id, k: val, v: f.v.trim(), ...(old ? { oldK: old } : {}) });
+  } else if (el.dataset.link) {
+    const l = S.links.get(el.dataset.link); if (!l) return;
+    logAct({ type: 'link-label', node: n.id, other: l.a === n.id ? l.b : l.a, text: val, old, link: l.id });
   }
 });
 

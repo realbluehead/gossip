@@ -221,6 +221,9 @@ dialog.viewer .vbar { display: flex; gap: 8px; justify-content: flex-end;
 .evk, .evtag { color: var(--muted); }
 .evtag { font-size: 13px; }
 .evph { display: block; margin-top: 6px; max-width: 100%; max-height: 220px; border-radius: 10px; object-fit: cover; }
+.evph.sm { max-height: 90px; max-width: 90px; }
+.gone { opacity: .6; text-decoration-color: var(--muted); }
+.evgone { background: var(--line) !important; color: var(--muted) !important; font-size: 14px; }
 .more { display: block; margin: 12px auto; }
 
 #cv { position: fixed; left: 0; width: 100%; touch-action: none; display: block; }
