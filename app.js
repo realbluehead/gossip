@@ -302,7 +302,8 @@ async function viewPhoto(blobId, node) {
 }
 
 /* ---------- Pantalla inicial: diari ---------- */
-let qActor = null, homeScroll = 0, diaryLimit = 100, sugg = [], suggIdx = 0;
+let qActor = null, homeScroll = 0, diaryLimit = 100, sugg = [], suggIdx = 0, suggMode = 'actor';
+const FIELD_RE = /^([^:\n]{1,30}):\s*(.*)$/s;
 
 function renderHome() {
   app.innerHTML = `
@@ -321,6 +322,40 @@ function renderHome() {
   drawActor();
   drawDiary();
   $('#qf').onsubmit = e => { e.preventDefault(); submitQuick(); };
+  const qt = $('#qt');
+  qt.oninput = () => showValSugg();
+  qt.onblur = () => setTimeout(() => { if (suggMode === 'val') hideSugg(); }, 150);
+  qt.onkeydown = e => {
+    if (suggMode !== 'val' || $('#sugg').hidden || !sugg.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      // -1 = cap suggeriment marcat: Intro desa el text tal com està
+      e.preventDefault();
+      const n = sugg.length + 1;
+      suggIdx = ((suggIdx + 1 + (e.key === 'ArrowDown' ? 1 : -1) + n) % n) - 1;
+      paintSugg();
+    } else if (e.key === 'Enter' && suggIdx >= 0) { e.preventDefault(); chooseSugg(suggIdx); }
+    else if (e.key === 'Escape') hideSugg();
+  };
+}
+
+// Després de «Clau:», suggereix els valors que ja has fet servir per a aquesta clau
+function showValSugg() {
+  const m = $('#qt').value.match(FIELD_RE);
+  if (!m) { if (suggMode === 'val') { sugg = []; hideSugg(); } return; }
+  const key = norm(m[1].trim()), q = norm(m[2].trim());
+  const seen = new Map();
+  for (const n of S.nodes.values()) for (const f of n.fields) {
+    if (norm(f.k.trim()) !== key || !f.v.trim()) continue;
+    const v = f.v.trim(), k = norm(v);
+    const cur = seen.get(k) || { val: v, count: 0 };
+    cur.count++; seen.set(k, cur);
+  }
+  sugg = [...seen.entries()]
+    .filter(([k]) => k !== q && (!q || k.startsWith(q) || k.split(/\s+/).some(w => w.startsWith(q)) || k.includes(q)))
+    .sort((a, b) => (b[0].startsWith(q) - a[0].startsWith(q)) || b[1].count - a[1].count || a[0].localeCompare(b[0]))
+    .slice(0, 6).map(([, v]) => v);
+  suggMode = 'val'; suggIdx = -1;
+  paintSugg();
 }
 
 // Camp «qui»: un xip amb la fitxa triada, o un camp amb autocompletat
@@ -338,7 +373,7 @@ function drawActor() {
   const qa = $('#qa');
   qa.oninput = () => showSugg();
   qa.onfocus = () => showSugg();
-  qa.onblur = () => setTimeout(hideSugg, 150);
+  qa.onblur = () => setTimeout(() => { if (suggMode === 'actor') hideSugg(); }, 150);
   qa.onkeydown = e => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -365,7 +400,7 @@ function showSugg() {
   sugg = found;
   if (txt && !found.some(x => x.node && [x.node.name, x.node.alias].map(norm).includes(q)))
     sugg.push({ create: 'person', text: txt }, { create: 'group', text: txt });
-  suggIdx = 0;
+  suggIdx = 0; suggMode = 'actor';
   paintSugg();
 }
 function paintSugg() {
@@ -373,7 +408,9 @@ function paintSugg() {
   if (!sugg.length) { box.hidden = true; return; }
   box.innerHTML = sugg.map((s, i) => `<button type="button" class="sitem ${i === suggIdx ? 'on' : ''}" data-si="${i}">${s.node
     ? `${avatar(s.node, 'sm')}<span><b>${nameHTML(s.node)}</b><small>${esc(subline(s.node))}</small></span>`
-    : `<span class="av sm ${s.create === 'group' ? 'grp' : ''} snew">＋</span><span><b>${s.create === 'person' ? 'Persona nova' : 'Lloc o grup nou'}: «${esc(s.text)}»</b></span>`}</button>`).join('');
+    : s.val !== undefined
+      ? `<span class="sval"><b>${esc(s.val)}</b><small>${s.count} ${s.count === 1 ? 'fitxa' : 'fitxes'}</small></span>`
+      : `<span class="av sm ${s.create === 'group' ? 'grp' : ''} snew">＋</span><span><b>${s.create === 'person' ? 'Persona nova' : 'Lloc o grup nou'}: «${esc(s.text)}»</b></span>`}</button>`).join('');
   box.hidden = false;
   hydrate(box);
   $$('[data-si]', box).forEach(b => b.onpointerdown = e => { e.preventDefault(); chooseSugg(+b.dataset.si); });
@@ -385,6 +422,12 @@ const nameOrAlias = t => (/^\p{Ll}/u.test(t) ? { alias: t } : { name: t });
 
 function chooseSugg(i) {
   const s = sugg[i]; if (!s) return;
+  if (s.val !== undefined) {
+    const qt = $('#qt'), m = qt.value.match(FIELD_RE);
+    qt.value = `${m ? m[1].trim() : ''}: ${s.val}`;
+    sugg = []; hideSugg(); submitQuick();
+    return;
+  }
   qActor = s.node ? s.node.id : createNode(s.create, nameOrAlias(s.text)).id;
   sugg = []; hideSugg(); drawActor();
   $('#qt')?.focus();
@@ -392,12 +435,18 @@ function chooseSugg(i) {
 function submitQuick() {
   const qa = $('#qa'), qt = $('#qt');
   if (!qActor) {
-    if (qa?.value.trim()) { if (!sugg.length) showSugg(); chooseSugg(suggIdx); }
+    if (qa?.value.trim()) {
+      if (suggMode !== 'actor' || !sugg.length) showSugg();
+      const s = sugg[suggIdx];
+      qActor = s.node ? s.node.id : createNode(s.create, nameOrAlias(s.text)).id;
+      sugg = []; hideSugg(); drawActor();
+    }
     else { qa?.focus(); toast('Primer tria de qui o d\'on parles'); return; }
   }
   const n = S.nodes.get(qActor), text = qt.value.trim();
   if (!n || !text) { qt.focus(); return; }
   // «Clau: valor» es desa com a dada de la fitxa; la resta, com a nota
+  hideSugg(); sugg = [];
   const m = text.match(/^([^:\n]{1,30}):\s*(\S.*)$/s);
   if (m) setField(n, m[1].trim().replace(/^\p{Ll}/u, c => c.toUpperCase()), m[2].trim());
   else addEntry(n, { text }, false);

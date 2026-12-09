@@ -204,6 +204,9 @@ dialog.viewer .vbar { display: flex; gap: 8px; justify-content: flex-end;
 .sitem b, .sitem small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sitem small { color: var(--muted); }
 .sitem.on { background: var(--acc-soft); }
+.sval { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; padding: 2px 4px; }
+.sval b { font-weight: 600; }
+.sval small { flex: none; }
 .snew { background: transparent !important; border: 1.5px dashed var(--acc); color: var(--acc); }
 
 .diary { padding-top: 4px; }
