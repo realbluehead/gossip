@@ -169,6 +169,18 @@ dialog::backdrop { background: #0009; }
 .sheet .opt.danger { color: var(--danger); }
 .sheet .opt.cancel { text-align: center; background: none; color: var(--muted); }
 
+.ai textarea { min-height: 160px; }
+.ai-msg { margin: 0; font-size: 14px; min-height: 0; }
+.ai-msg:empty { display: none; }
+.ai-sum { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--acc-soft); font-size: 15px; }
+.aiops { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
+.dform .aiop { display: flex; flex-direction: row; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg); color: var(--fg); font-size: 15px; cursor: pointer; }
+.aiop input { width: 20px; height: 20px; flex: none; margin: 1px 0 0; accent-color: var(--acc); }
+.aiop small { color: var(--muted); }
+.aiop:has(input:not(:checked)) span { opacity: .45; text-decoration: line-through; }
+.btn:disabled { opacity: .6; }
+
 dialog.viewer { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; background: #000; }
 dialog.viewer .vwrap { display: flex; flex-direction: column; height: 100%; }
 dialog.viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
