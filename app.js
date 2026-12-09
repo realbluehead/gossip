@@ -21,16 +21,19 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>',
+  send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg>',
   fit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
 };
 
 /* ---------- Base de dades ---------- */
-let db;
+let db, needBackfill = false;
 function openDB() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open('gossip', 1);
-    r.onupgradeneeded = () => {
-      for (const s of ['nodes', 'entries', 'links', 'blobs'])
+    const r = indexedDB.open('gossip', 2);
+    r.onupgradeneeded = e => {
+      // v2: «log», el diari d'accions. Si ja hi havia dades, es reconstrueix a partir d'elles.
+      if (e.oldVersion > 0 && !r.result.objectStoreNames.contains('log')) needBackfill = true;
+      for (const s of ['nodes', 'entries', 'links', 'blobs', 'log'])
         if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s, { keyPath: 'id' });
     };
     r.onsuccess = () => res(r.result);
@@ -51,13 +54,31 @@ const getAll = s => tx(s, 'readonly', st => st.getAll());
 const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
 
 // Estat en memòria (les fotos es carreguen sota demanda)
-const S = { nodes: new Map(), entries: new Map(), links: new Map() };
+const S = { nodes: new Map(), entries: new Map(), links: new Map(), log: new Map() };
 async function loadAll() {
-  for (const k of ['nodes', 'entries', 'links']) {
+  for (const k of ['nodes', 'entries', 'links', 'log']) {
     S[k].clear();
     (await getAll(k)).forEach(x => S[k].set(x.id, x));
   }
 }
+
+/* ---------- Diari d'accions ----------
+   Cada acció: {id, date, type: create|note|field|link|rename, node, other?, text?, k?, v?, entry?, photo?, old?} */
+function logAct(ev) {
+  const e = { id: uid(), date: now(), ...ev };
+  S.log.set(e.id, e); put('log', e);
+  if (lastRoute === '/') drawDiary();
+  return e;
+}
+// Reconstrueix el diari a partir de dades que no en tenien (versió antiga o còpia antiga)
+function backfillEvents(nodes, entries, links) {
+  const out = [];
+  for (const n of nodes) out.push({ id: uid(), date: n.created || now(), type: 'create', node: n.id });
+  for (const e of entries) out.push({ id: uid(), date: e.date, type: 'note', node: e.node, text: e.text, photo: e.photo, entry: e.id });
+  for (const l of links) out.push({ id: uid(), date: l.created || now(), type: 'link', node: l.a, other: l.b, text: l.label });
+  return out;
+}
+async function storeEvents(evs) { for (const e of evs) { S.log.set(e.id, e); await put('log', e); } }
 
 // Desades diferides (mentre s'escriu) — es buiden si l'app passa a segon pla
 const pending = new Map();
@@ -98,6 +119,7 @@ function createNode(kind, props = {}) {
     ...(kind === 'group' ? { emoji: '📍' } : {}), ...props,
   };
   saveNode(n);
+  logAct({ type: 'create', node: n.id });
   return n;
 }
 function addLink(a, b, label = '') {
@@ -105,6 +127,7 @@ function addLink(a, b, label = '') {
   const l = { id: uid(), a, b, label, created: now() };
   S.links.set(l.id, l);
   put('links', l); touch(a); touch(b);
+  logAct({ type: 'link', node: a, other: b, text: label, link: l.id });
 }
 async function removeLink(id) { S.links.delete(id); await del('links', id); }
 
@@ -122,6 +145,10 @@ async function deleteNode(id) {
   for (const l of [...S.links.values()]) if (l.a === id || l.b === id) await removeLink(l.id);
   for (const e of ents) await dropBlob(e.photo);
   await dropBlob(n?.photo);
+  for (const ev of [...S.log.values()]) if (ev.node === id || ev.other === id) { S.log.delete(ev.id); await del('log', ev.id); }
+}
+async function dropLogFor(key, val) {
+  for (const ev of [...S.log.values()]) if (ev[key] === val) { S.log.delete(ev.id); await del('log', ev.id); }
 }
 
 function matches(n, q) {
@@ -274,55 +301,159 @@ async function viewPhoto(blobId, node) {
   dlg.showModal();
 }
 
-/* ---------- Pantalla inicial ---------- */
-let homeTab = lsGet('tab') || 'groups', homeQ = '', homeScroll = 0;
+/* ---------- Pantalla inicial: diari ---------- */
+let qActor = null, homeScroll = 0, diaryLimit = 100, sugg = [], suggIdx = 0;
 
 function renderHome() {
-  const groups = [...S.nodes.values()].filter(n => !isP(n)).length;
-  const people = S.nodes.size - groups;
   app.innerHTML = `
-    <header class="bar"><h1>Gossip</h1><div class="sp"></div>
-      <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
-      <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></header>
-    <main>
-      <input class="search" id="q" type="search" placeholder="Cerca noms, dades, notes…" value="${esc(homeQ)}" autocomplete="off">
-      <div class="seg">
-        <button data-tab="groups" class="${homeTab === 'groups' ? 'on' : ''}">Llocs i grups <span>${groups}</span></button>
-        <button data-tab="people" class="${homeTab === 'people' ? 'on' : ''}">Persones <span>${people}</span></button>
-      </div>
-      <div id="list"></div>
-    </main>
-    <button class="fab" data-act="new" aria-label="${homeTab === 'groups' ? 'Nou lloc o grup' : 'Nova persona'}">＋</button>`;
-  drawHomeList();
-  $('#q').oninput = e => { homeQ = e.target.value; drawHomeList(); };
+    <header class="bar home">
+      <div class="brow"><h1>Gossip</h1><div class="sp"></div>
+        <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
+        <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></div>
+      <form class="qline" id="qf" autocomplete="off">
+        <div class="qactor" id="qactor"></div>
+        <input id="qt" class="qtext" enterkeyhint="send" placeholder="Què n'has sabut?" aria-label="Què n'has sabut">
+        <button class="qsend" aria-label="Afegeix">${ICON.send}</button>
+        <div class="sugg" id="sugg" hidden></div>
+      </form>
+    </header>
+    <main class="diary" id="diary"></main>`;
+  drawActor();
+  drawDiary();
+  $('#qf').onsubmit = e => { e.preventDefault(); submitQuick(); };
 }
-function drawHomeList() {
-  const q = norm(homeQ.trim());
-  const want = homeTab === 'groups' ? n => !isP(n) : isP;
-  const items = [...S.nodes.values()].filter(n => want(n) && matches(n, q)).sort((a, b) => b.updated - a.updated);
-  const list = $('#list');
-  if (!items.length) {
-    list.innerHTML = q ? `<p class="empty">Cap resultat per «${esc(homeQ)}»</p>`
-      : homeTab === 'groups'
-        ? `<div class="empty"><b>Cap lloc encara</b>Crea un lloc o grup (el bar, el gimnàs, la feina…) amb el ＋ i afegeix-hi les persones que hi veus, encara que no en sàpigues el nom.</div>`
-        : `<div class="empty"><b>Cap persona encara</b>Afegeix-ne una amb el ＋. Pot començar buida: només «el de la gorra vermella».</div>`;
+
+// Camp «qui»: un xip amb la fitxa triada, o un camp amb autocompletat
+function drawActor() {
+  const box = $('#qactor'); if (!box) return;
+  const n = qActor && S.nodes.get(qActor);
+  if (!n) qActor = null;
+  if (n) {
+    box.innerHTML = `<span class="qchip"><a href="#/n/${n.id}" title="Obre la fitxa">${avatar(n, 'xs')}<b class="ell">${nameHTML(n)}</b></a>
+      <button type="button" data-act="q-clear" aria-label="Canvia">✕</button></span>`;
+    hydrate(box);
     return;
   }
-  list.innerHTML = items.map(n => isP(n) ? personCard(n) : groupCard(n)).join('');
-  hydrate(list);
+  box.innerHTML = `<input id="qa" class="qwho" enterkeyhint="next" placeholder="Qui?" aria-label="Qui o quin lloc" autocomplete="off">`;
+  const qa = $('#qa');
+  qa.oninput = () => showSugg();
+  qa.onfocus = () => showSugg();
+  qa.onblur = () => setTimeout(hideSugg, 150);
+  qa.onkeydown = e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!sugg.length) return showSugg();
+      suggIdx = (suggIdx + (e.key === 'ArrowDown' ? 1 : -1) + sugg.length) % sugg.length; paintSugg();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (qa.value.trim() || sugg.length) chooseSugg(suggIdx);
+    } else if (e.key === 'Escape') hideSugg();
+  };
 }
-function groupCard(g) {
-  const mem = linksOf(g.id).filter(x => isP(x.other)).map(x => x.other);
-  return `<a class="card" href="#/n/${g.id}">${avatar(g)}<div class="grow">
-    <b class="ell">${nameHTML(g)}</b><small class="ell">${esc(subline(g))}</small>
-    ${mem.length ? `<div class="stack">${mem.slice(0, 8).map(p => avatar(p, 'xs')).join('')}</div>` : ''}</div></a>`;
+function showSugg() {
+  const qa = $('#qa'); if (!qa) return;
+  const txt = qa.value.trim(), q = norm(txt);
+  const score = n => {
+    const names = [n.name, n.alias].filter(Boolean).map(norm);
+    if (names.some(s => s === q)) return 0;
+    if (names.some(s => s.startsWith(q) || s.split(/\s+/).some(w => w.startsWith(q)))) return 1;
+    return names.some(s => s.includes(q)) ? 2 : 9;
+  };
+  const found = [...S.nodes.values()]
+    .map(n => ({ n, s: q ? score(n) : 1 })).filter(x => x.s < 9)
+    .sort((a, b) => a.s - b.s || b.n.updated - a.n.updated).slice(0, 6).map(x => ({ node: x.n }));
+  sugg = found;
+  if (txt && !found.some(x => x.node && [x.node.name, x.node.alias].map(norm).includes(q)))
+    sugg.push({ create: 'person', text: txt }, { create: 'group', text: txt });
+  suggIdx = 0;
+  paintSugg();
 }
-function personCard(p) {
-  const nf = p.fields.filter(f => f.v?.trim()).length, ne = entriesOf(p.id).length;
-  const sub = subline(p);
-  return `<a class="card" href="#/n/${p.id}">${avatar(p)}<div class="grow">
-    <b class="ell">${nameHTML(p)}</b>${sub ? `<small class="ell">${esc(sub)}</small>` : ''}
-    <small class="meta">${nf} ${nf === 1 ? 'dada' : 'dades'} · ${ne} ${ne === 1 ? 'nota' : 'notes'}</small></div></a>`;
+function paintSugg() {
+  const box = $('#sugg'); if (!box) return;
+  if (!sugg.length) { box.hidden = true; return; }
+  box.innerHTML = sugg.map((s, i) => `<button type="button" class="sitem ${i === suggIdx ? 'on' : ''}" data-si="${i}">${s.node
+    ? `${avatar(s.node, 'sm')}<span><b>${nameHTML(s.node)}</b><small>${esc(subline(s.node))}</small></span>`
+    : `<span class="av sm ${s.create === 'group' ? 'grp' : ''} snew">＋</span><span><b>${s.create === 'person' ? 'Persona nova' : 'Lloc o grup nou'}: «${esc(s.text)}»</b></span>`}</button>`).join('');
+  box.hidden = false;
+  hydrate(box);
+  $$('[data-si]', box).forEach(b => b.onpointerdown = e => { e.preventDefault(); chooseSugg(+b.dataset.si); });
+}
+function hideSugg() { const b = $('#sugg'); if (b) b.hidden = true; }
+
+// Text en minúscula («el del bigoti») = com el reconeixes; en majúscula («Jordi») = nom
+const nameOrAlias = t => (/^\p{Ll}/u.test(t) ? { alias: t } : { name: t });
+
+function chooseSugg(i) {
+  const s = sugg[i]; if (!s) return;
+  qActor = s.node ? s.node.id : createNode(s.create, nameOrAlias(s.text)).id;
+  sugg = []; hideSugg(); drawActor();
+  $('#qt')?.focus();
+}
+function submitQuick() {
+  const qa = $('#qa'), qt = $('#qt');
+  if (!qActor) {
+    if (qa?.value.trim()) { if (!sugg.length) showSugg(); chooseSugg(suggIdx); }
+    else { qa?.focus(); toast('Primer tria de qui o d\'on parles'); return; }
+  }
+  const n = S.nodes.get(qActor), text = qt.value.trim();
+  if (!n || !text) { qt.focus(); return; }
+  // «Clau: valor» es desa com a dada de la fitxa; la resta, com a nota
+  const m = text.match(/^([^:\n]{1,30}):\s*(\S.*)$/s);
+  if (m) setField(n, m[1].trim().replace(/^\p{Ll}/u, c => c.toUpperCase()), m[2].trim());
+  else addEntry(n, { text }, false);
+  qt.value = ''; qt.focus();
+}
+
+const dayKey = t => toDateInput(t);
+function dayLabel(t) {
+  const d = new Date(t), today = new Date();
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  if (dayKey(t) === dayKey(today)) return 'Avui';
+  if (dayKey(t) === dayKey(y)) return 'Ahir';
+  return d.toLocaleDateString('ca', { day: 'numeric', month: 'short', ...(d.getFullYear() !== today.getFullYear() ? { year: '2-digit' } : {}) })
+    .replace(/ d(e |’|')/, ' ').replace(/ del? /, ' ');
+}
+const hm = t => new Date(t).toLocaleTimeString('ca', { hour: '2-digit', minute: '2-digit' });
+
+function evHTML(e) {
+  const n = S.nodes.get(e.node), o = e.other && S.nodes.get(e.other);
+  const N = x => `<a href="#/n/${x.id}" class="evn">${nameHTML(x)}</a>`;
+  switch (e.type) {
+    case 'create': return `<span class="evtag">${isP(n) ? 'Persona nova' : 'Lloc nou'}</span> ${N(n)}`;
+    case 'note': {
+      const en = e.entry && S.entries.get(e.entry);
+      const text = en ? en.text : e.text, photo = en ? en.photo : e.photo;
+      return `${N(n)} ${text ? `<span class="evt">${esc(text)}</span>` : ''}${photo ? `<img class="evph" data-blob="${photo}" alt="">` : ''}`;
+    }
+    case 'field': return `${N(n)} <span class="evk">${esc(e.k)}:</span> ${esc(e.v)}`;
+    case 'link': {
+      if (!o) return null;
+      const label = (e.link && S.links.get(e.link)?.label) ?? e.text;
+      return `${N(n)} <span class="evk">↔</span> ${N(o)}${label ? ` <small class="muted">(${esc(label)})</small>` : ''}`;
+    }
+    case 'rename': return `${e.old ? `<span class="muted">${esc(e.old)}</span> ` : ''}<span class="evk">ara es diu</span> ${N(n)}`;
+  }
+  return null;
+}
+function drawDiary() {
+  const el = $('#diary'); if (!el) return;
+  const evs = [...S.log.values()].filter(e => S.nodes.has(e.node)).sort((a, b) => b.date - a.date);
+  if (!evs.length) {
+    el.innerHTML = `<div class="empty"><b>El teu diari és buit</b>
+      Escriu a dalt de qui parles («el del bigoti», «Bar Manolo»…) i prem Intro: si no existeix, es crea.
+      Després escriu què n'has sabut.<br><br><span class="muted">Truc: «Professió: taxista» es desa com a dada de la fitxa.</span></div>`;
+    return;
+  }
+  let html = '', last = '';
+  for (const e of evs.slice(0, diaryLimit)) {
+    const body = evHTML(e); if (!body) continue;
+    const k = dayKey(e.date), first = k !== last; last = k;
+    html += `<div class="ev ${first ? 'first' : ''}"><div class="evd">${first ? `<b>${esc(dayLabel(e.date))}</b>` : ''}<span>${hm(e.date)}</span></div>
+      <a class="evav" href="#/n/${e.node}" tabindex="-1">${avatar(S.nodes.get(e.node), 'sm')}</a><div class="evb">${body}</div></div>`;
+  }
+  if (evs.length > diaryLimit) html += `<button class="btn link more" data-act="more">Mostra'n més</button>`;
+  el.innerHTML = html;
+  hydrate(el);
 }
 
 /* ---------- Fitxa (persona o lloc/grup) ---------- */
@@ -404,25 +535,14 @@ let inApp = false;
 function goBack() { if (inApp) history.back(); else location.hash = '#/'; }
 
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-act],[data-tab]');
+  const t = e.target.closest('[data-act]');
   if (!t || dlg.contains(t)) return;
-  if (t.dataset.tab) {
-    homeTab = t.dataset.tab; lsSet('tab', homeTab); renderHome(); return;
-  }
   const n = curId && S.nodes.get(curId);
   switch (t.dataset.act) {
     case 'back': goBack(); break;
     case 'menu': return mainMenu();
-    case 'new': {
-      if (homeTab === 'people') { const p = createNode('person'); location.hash = '#/n/' + p.id; return; }
-      const r = await form('Nou lloc o grup', [
-        { name: 'name', label: 'Nom', placeholder: 'Bar de la cantonada, gimnàs, la feina…' },
-        { name: 'emoji', label: 'Icona (un emoji)', value: '📍' }], 'Crea');
-      if (!r) return;
-      const g = createNode('group', { name: r.name.trim(), emoji: r.emoji.trim() || '📍' });
-      location.hash = '#/n/' + g.id;
-      break;
-    }
+    case 'q-clear': qActor = null; drawActor(); $('#qa')?.focus(); break;
+    case 'more': diaryLimit += 100; drawDiary(); break;
     case 'quick-person': {
       const p = createNode('person');
       addLink(p.id, n.id);
@@ -490,6 +610,7 @@ document.addEventListener('click', async e => {
       if (!(await confirmDlg('Esborrar la nota?', 'No es pot desfer.', 'Esborra'))) return;
       const en = S.entries.get(t.dataset.e);
       S.entries.delete(en.id); await del('entries', en.id); await dropBlob(en.photo);
+      await dropLogFor('entry', en.id);
       renderNode(n.id);
       break;
     }
@@ -506,10 +627,17 @@ document.addEventListener('click', async e => {
   }
 });
 
-function addEntry(n, { text = '', photo = null }) {
+function addEntry(n, { text = '', photo = null }, rerender = true) {
   const en = { id: uid(), node: n.id, text, photo, date: now() };
   S.entries.set(en.id, en); put('entries', en); saveNode(n);
-  renderNode(n.id);
+  logAct({ type: 'note', node: n.id, text, photo, entry: en.id });
+  if (rerender) renderNode(n.id);
+}
+function setField(n, k, v) {
+  const cur = n.fields.find(f => norm(f.k) === norm(k));
+  if (cur) cur.v = v; else n.fields.push({ k, v });
+  saveNode(n);
+  logAct({ type: 'field', node: n.id, k, v });
 }
 
 async function photoMenu(n) {
@@ -549,6 +677,19 @@ document.addEventListener('input', e => {
     later('l' + l.id, () => put('links', l));
   }
 });
+// Al diari només hi va el resultat final d'una edició (quan surts del camp), no cada lletra
+document.addEventListener('focusin', e => { if (e.target.matches?.('[data-f="name"]')) e.target.dataset.orig = e.target.value; });
+document.addEventListener('change', e => {
+  const el = e.target, n = curId && S.nodes.get(curId);
+  if (!n || dlg.contains(el)) return;
+  if (el.dataset.f === 'name' && el.value.trim() && el.value.trim() !== (el.dataset.orig || '').trim()) {
+    logAct({ type: 'rename', node: n.id, old: (el.dataset.orig || '').trim() || n.alias || '' });
+    el.dataset.orig = el.value;
+  } else if (el.hasAttribute('data-fv') || el.hasAttribute('data-fk')) {
+    const f = n.fields[+el.dataset.fi];
+    if (f?.k.trim() && f.v.trim()) logAct({ type: 'field', node: n.id, k: f.k.trim(), v: f.v.trim() });
+  }
+});
 
 /* ---------- Còpies de seguretat ---------- */
 function abToB64(buf) {
@@ -564,6 +705,7 @@ async function exportAll() {
   const data = {
     app: 'gossip', v: 1, exported: new Date().toISOString(),
     nodes: [...S.nodes.values()], entries: [...S.entries.values()], links: [...S.links.values()],
+    log: [...S.log.values()],
     blobs: blobs.map(b => ({ id: b.id, type: b.type, data: abToB64(b.data) })),
   };
   const file = new File([JSON.stringify(data)], `gossip-${toDateInput(now())}.json`, { type: 'application/json' });
@@ -586,6 +728,8 @@ async function importAll() {
   if (!ok) return;
   for (const b of data.blobs) await put('blobs', { id: b.id, type: b.type, data: b64ToAb(b.data) });
   for (const k of ['nodes', 'entries', 'links']) for (const x of data[k]) await put(k, x);
+  const fresh = (arr, map) => arr.filter(x => !map.has(x.id));
+  for (const x of data.log || backfillEvents(fresh(data.nodes, S.nodes), fresh(data.entries, S.entries), fresh(data.links, S.links))) await put('log', x);
   await loadAll();
   toast('Còpia importada');
   route();
@@ -842,6 +986,7 @@ addEventListener('hashchange', () => { inApp = true; route(); });
   try {
     db = await openDB();
     await loadAll();
+    if (needBackfill) await storeEvents(backfillEvents([...S.nodes.values()], [...S.entries.values()], [...S.links.values()]));
   } catch (err) {
     app.innerHTML = `<p class="empty">No s'ha pogut obrir la base de dades local (${esc(err?.message || err)}).<br>Prova en un navegador que no sigui en mode privat.</p>`;
     return;
