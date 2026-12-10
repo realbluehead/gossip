@@ -474,3 +474,9 @@ a.ment { color: var(--acc); text-decoration: none; border-bottom: 1px dotted cur
 .frange select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--card); color: var(--fg); font: inherit; font-size: 12px; }
 .fsum { margin: 0 0 12px; padding: 10px 12px; border: 1px dashed color-mix(in srgb, var(--acc) 45%, transparent); border-radius: 3px; background: var(--bg); position: relative; z-index: 1; font-size: 14px; }
 .fsum p { margin: 0; } .fsum p + p { margin-top: 6px; }
+/* Dictat per veu */
+.qmic { width: 34px; height: 38px; display: grid; place-items: center; flex: none; color: var(--muted); border-radius: 3px; }
+.qmic svg { width: 20px; height: 20px; }
+.qmic:hover { color: var(--acc); }
+.qmic.rec, .btn.rec { color: #fff; background: #e0567a; animation: recp 1.2s ease-in-out infinite; }
+@keyframes recp { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, #e0567a 30%, transparent); } }

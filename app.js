@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.7.0';
+const VERSION = '2.8.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -24,6 +24,7 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>',
@@ -506,6 +507,7 @@ function renderHome() {
       <form class="qline" id="qf" autocomplete="off"${readOnly() ? ' hidden' : ''}>
         <div class="qactor" id="qactor"></div>
         <input id="qt" class="qtext" enterkeyhint="send" placeholder="Què n'has sabut?" aria-label="Què n'has sabut">
+        ${SR ? `<button type="button" class="qmic" data-act="mic" data-for="qt" title="Dicta la nota" aria-label="Dicta la nota">${ICON.mic}</button>` : ''}
         <button class="qsend" aria-label="Afegeix">${ICON.send}</button>
         <div class="sugg" id="sugg" hidden></div>
       </form>
@@ -677,7 +679,45 @@ function chooseSugg(i) {
   sugg = []; hideSugg(); drawActor();
   $('#qt')?.focus();
 }
+/* ---------- Dictat per veu (Web Speech API: Chrome, Safari) ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const DICT_LANGS = { 'ca-ES': 'Català', 'es-ES': 'Castellà', 'en-US': 'Anglès' };
+const dictLang = () => DICT_LANGS[lsGet('dictLang')] ? lsGet('dictLang') : 'ca-ES';
+let rec = null;
+function stopDictation() { const r = rec; rec = null; if (r) { r.onend?.(); r.onend = null; try { r.abort(); } catch {} } }
+function dictate(el, btn) {
+  if (!el || !SR) return;
+  if (rec) { const r = rec; try { r.stop(); } catch { stopDictation(); } return; }
+  const me = rec = new SR();
+  me.lang = dictLang(); me.interimResults = true; me.continuous = true;
+  const base = el.value.trim() ? el.value.replace(/\s*$/, ' ') : '';
+  let said = '';
+  btn.classList.add('rec'); el.placeholder = 'T\'escolto… (toca el micròfon per acabar)';
+  me.onresult = e => {
+    if (rec !== me) return;
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) said += (said ? ' ' : '') + r[0].transcript.trim(); else interim += r[0].transcript;
+    }
+    const t = (said + (interim ? ' ' + interim.trim() : '')).trim();
+    el.value = base + (base ? t : t.replace(/^\p{Ll}/u, c => c.toUpperCase()));
+  };
+  me.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Cal donar permís al micròfon');
+    else if (e.error === 'no-speech') toast('No t\'he sentit');
+    else if (e.error !== 'aborted') toast('El dictat ha fallat');
+  };
+  me.onend = () => {
+    if (rec === me) rec = null;
+    btn.classList.remove('rec');
+    el.placeholder = el.id === 'qt' ? 'Què n\'has sabut?' : el.placeholder;
+    el.focus();
+  };
+  try { me.start(); } catch { rec = null; btn.classList.remove('rec'); toast('No s\'ha pogut iniciar el dictat'); }
+}
 function submitQuick() {
+  stopDictation();
   const qa = $('#qa'), qt = $('#qt');
   if (!qActor) {
     if (qa?.value.trim()) {
@@ -1037,6 +1077,7 @@ function notesSec(n) {
   return `<section><h3>Notes i fotos <span>${own.length || ''}</span></h3>
     <div class="composer"><textarea id="note" rows="2" placeholder="${P ? 'Què n\'has sabut? «Avui ha dit que treballa a l\'hospital» · @Nom per mencionar algú' : 'Alguna cosa d\'aquest lloc… · @Nom per mencionar algú'}"></textarea>
       <div class="row"><button class="btn ghost" data-act="note-photo">📷 Foto</button>
+      ${SR ? `<button class="btn ghost" data-act="mic" data-for="note" title="Dicta la nota">🎙 Dicta</button>` : ''}
       <button class="btn ghost" data-act="note-todo" title="Una cosa per preguntar o fer: surt a dalt del diari fins que la marquis">⏰ Pendent</button><div class="sp"></div>
       <button class="btn primary" data-act="note-add">Afegeix</button></div></div>
     ${es.map(e => {
@@ -1207,6 +1248,7 @@ document.addEventListener('click', async e => {
       addEntry(n, { text });
       break;
     }
+    case 'mic': return dictate($('#' + t.dataset.for), t);
     case 'note-todo': {
       const ta = $('#note'), text = ta.value.trim();
       if (!text) { ta.focus(); toast('Escriu què has de preguntar o fer'); return; }
@@ -1459,6 +1501,7 @@ async function mainMenu() {
     <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
   const k = await sheet('Gossip', [
     { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
+    ...(SR ? [{ k: 'dict', label: `🎙 Idioma del dictat: ${DICT_LANGS[dictLang()]}` }] : []),
     { k: 'impnew', label: '⬇︎ Importa una còpia com a diari nou' },
     ...(syncOn() ? [{ k: 'trash', label: '♻ Recupera un diari eliminat' }] : []),
     { k: 'about', label: `ⓘ Quant a Gossip · v${VERSION}` },
@@ -1471,6 +1514,10 @@ async function mainMenu() {
   if (k === 'reset') resetAll();
   if (k === 'trash') trashMenu();
   if (k === 'impnew') importAsNew();
+  if (k === 'dict') {
+    const l = await sheet('Idioma del dictat', Object.entries(DICT_LANGS).map(([k, label]) => ({ k, label: (k === dictLang() ? '✓ ' : '　 ') + label })));
+    if (l) { lsSet('dictLang', l); toast(`Dictat en ${DICT_LANGS[l].toLowerCase()}`); }
+  }
 }
 // Diaris que has eliminat: el contingut encara és al núvol i es poden tornar a posar
 async function trashMenu() {
