@@ -1,5 +1,6 @@
 // Cache de l'app per poder-la obrir sense connexió. Primer xarxa, si falla, cache.
-const CACHE = 'gossip-v1';
+const CACHE = 'gossip-v2';
+const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com$/;
 const ASSETS = ['./', 'index.html', 'app.js', 'style.css', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {
@@ -12,7 +13,16 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  if (req.method !== 'GET') return;
+  const origin = new URL(req.url).origin;
+  // Tipografies: primer cache (no canvien), així també es veuen sense connexió
+  if (FONTS.test(origin)) {
+    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => {
+      const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); return res;
+    })));
+    return;
+  }
+  if (origin !== location.origin) return;
   e.respondWith(fetch(req).then(res => {
     const copy = res.clone();
     caches.open(CACHE).then(c => c.put(req, copy));

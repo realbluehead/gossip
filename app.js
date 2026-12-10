@@ -984,7 +984,7 @@ const isDark = () => document.documentElement.dataset.theme === 'dark'
 function applyTheme(t) {
   if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
-  $('meta[name="theme-color"]').content = isDark() ? '#141716' : '#1f6f5c';
+  $('meta[name="theme-color"]').content = isDark() ? '#05080c' : '#eef2f4';
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { applyTheme(lsGet('theme')); if (location.hash === '#/mapa') route(); });
 applyTheme(lsGet('theme'));
@@ -1095,7 +1095,7 @@ function renderGraph() {
     ctx.stroke();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     if (view.k > 0.55) {
-      ctx.font = '10px system-ui, sans-serif'; ctx.fillStyle = C.muted;
+      ctx.font = '10px "IBM Plex Mono", ui-monospace, monospace'; ctx.fillStyle = C.muted;
       for (const e of E) if (e.label) ctx.fillText(e.label.slice(0, 22), (e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2 - 6);
     }
     for (const o of N) {
@@ -1111,7 +1111,7 @@ function renderGraph() {
       } else if (isP(o.n)) {
         const h = hue(o.n.id), t = o.n.name?.trim();
         ctx.fillStyle = dark ? `hsl(${h} 45% 86%)` : `hsl(${h} 45% 26%)`;
-        ctx.font = 'bold 14px system-ui, sans-serif';
+        ctx.font = '400 14px "IBM Plex Mono", ui-monospace, monospace';
         ctx.fillText(t ? t.split(/\s+/).map(w => [...w][0]).slice(0, 2).join('').toUpperCase() : '?', o.x, o.y + 1);
       } else {
         ctx.font = '24px system-ui, sans-serif';
@@ -1120,7 +1120,7 @@ function renderGraph() {
       ctx.restore();
       if (!isP(o.n)) { shape(o); ctx.strokeStyle = C.acc; ctx.lineWidth = 2; ctx.stroke(); }
       if (view.k > 0.35) {
-        ctx.font = `${isP(o.n) ? '' : 'bold '}12px system-ui, sans-serif`;
+        ctx.font = `${isP(o.n) ? '300' : '500'} 12px "IBM Plex Sans", system-ui, sans-serif`;
         const txt = o.label.length > 20 ? o.label.slice(0, 19) + '…' : o.label;
         ctx.lineWidth = 3; ctx.strokeStyle = C.bg; ctx.strokeText(txt, o.x, o.y + o.r + 12);
         ctx.fillStyle = C.fg; ctx.fillText(txt, o.x, o.y + o.r + 12);
