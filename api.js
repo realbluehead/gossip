@@ -42,7 +42,7 @@ window.gossipAPI = {
   //  { op:'alias', node, alias }                                posa o canvia el «com el reconec» / descripció del lloc
   //  { op:'rename', node, name }
   //  { op:'field', node, k, v }                                 dada clau: valor (si la clau ja hi és, la substitueix)
-  //  { op:'note', node, text }                                  nota (el que n'has sabut)
+  //  { op:'note', node, text, todo? }                           nota (el que n'has sabut); todo:true = pendent («pregunta-li…»). «@Nom» menciona una altra fitxa
   //  { op:'link', a, b, label }                                 relació; si ja existeix i l'etiqueta canvia, l'actualitza
   //  { op:'merge', node, into }                                fusiona dues fitxes que són la mateixa (queda «into»)
   async apply(ops) {
@@ -85,8 +85,8 @@ window.gossipAPI = {
           log.push('· ' + nameOf(n) + ' · ' + o.k + ': ' + o.v);
         } else if (o.op === 'note') {
           if (entriesOf(n.id).some(e => norm(e.text || '') === norm(o.text))) { log.push('= nota repetida'); continue; }
-          addEntry(n, { text: o.text }, false);
-          log.push('✎ ' + nameOf(n) + ': ' + o.text.slice(0, 60));
+          addEntry(n, { text: o.text, todo: !!o.todo }, false);
+          log.push((o.todo ? '⏰ ' : '✎ ') + nameOf(n) + ': ' + o.text.slice(0, 60));
         } else if (o.op === 'link') {
           const b = find(o.b);
           if (!b) { log.push('! no trobo «' + o.b + '»'); continue; }

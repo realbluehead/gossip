@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -138,7 +138,7 @@ async function openDiary(id) {
   if (id === curDiary) return;
   flush();
   curDiary = id; lsSet('curDiary', id || '');
-  pos.clear(); G.shown.clear(); G.open.clear(); G.sel = null; qActor = null; diaryLimit = 100;
+  pos.clear(); G.shown.clear(); G.open.clear(); G.sel = null; qActor = null; diaryLimit = 100; feedRange = 'all';
   await loadAll();
 }
 const diaryHash = () => curDiary ? '#/d/' + curDiary : '#/';
@@ -199,6 +199,33 @@ function linksOf(id) {
   return out.sort((x, y) => (x.link.created || 0) - (y.link.created || 0));
 }
 const entriesOf = id => [...S.entries.values()].filter(e => e.node === id).sort((a, b) => b.date - a.date);
+// Notes d'altres fitxes que mencionen aquesta amb «@Nom»
+const mentionsOf = id => [...S.entries.values()].filter(e => e.node !== id && e.ment?.some(m => m.id === id)).sort((a, b) => b.date - a.date);
+// Troba les mencions «@Nom» d'un text: pel nom sencer (fins a 4 paraules) o pel primer nom si només hi ha una fitxa que el tingui
+function findMentions(text, selfId) {
+  const out = [], all = [...S.nodes.values()].filter(n => n.id !== selfId && n.name?.trim());
+  for (const m of (text || '').matchAll(/@([\p{L}\p{N}][\p{L}\p{N}'’-]*(?:[ \t]+[\p{L}\p{N}][\p{L}\p{N}'’-]*){0,3})/gu)) {
+    const words = m[1].split(/[ \t]+/);
+    let hit = null;
+    for (let k = words.length; k >= 1 && !hit; k--) {
+      const q = norm(words.slice(0, k).join(' '));
+      const ex = all.filter(n => norm(n.name.trim()) === q);
+      if (ex.length === 1) hit = { id: ex[0].id, t: '@' + words.slice(0, k).join(' ') };
+    }
+    if (!hit) {
+      const q = norm(words[0]), ex = all.filter(n => norm(n.name.trim()).split(/\s+/)[0] === q);
+      if (ex.length === 1) hit = { id: ex[0].id, t: '@' + words[0] };
+    }
+    if (hit && !out.some(x => x.id === hit.id && x.t === hit.t)) out.push(hit);
+  }
+  return out;
+}
+// Text d'una nota amb les mencions convertides en enllaços a la fitxa
+function noteHTML(e) {
+  let h = esc(e.text || '');
+  for (const m of e.ment || []) if (S.nodes.has(m.id)) h = h.split(esc(m.t)).join(`<a href="#/n/${m.id}" class="ment">${esc(m.t)}</a>`);
+  return h;
+}
 
 function saveNode(n) { n.updated = now(); S.nodes.set(n.id, n); return put('nodes', n); }
 function touch(id) { const n = S.nodes.get(id); if (n) return saveNode(n); }
@@ -225,6 +252,7 @@ async function removeLink(id) { S.links.delete(id); await del('links', id); }
 
 async function dropBlob(id) {
   if (!id) return;
+  if (holdBlobs) { holdBlobs.push(id); return; }
   const used = [...S.nodes.values()].some(n => n.photo === id) || [...S.entries.values()].some(e => e.photo === id);
   if (!used) { await del('blobs', id); urlCache.delete(id); }
 }
@@ -336,9 +364,40 @@ function avatar(n, cls = '') {
   return `<span class="av ${cls}" style="--h:${hue(n.id)}">${esc(ini)}</span>`;
 }
 let toastT;
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2200);
+function toast(msg, action) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('on'); t.classList.toggle('act', !!action);
+  if (action) {
+    const b = document.createElement('button'); b.textContent = action.label;
+    b.onclick = () => { t.classList.remove('on', 'act'); action.fn(); };
+    t.append(b);
+  }
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on', 'act'), action ? 6000 : 2200);
+}
+
+/* ---------- Desfer ----------
+   Abans d'una acció que esborra (fitxa, nota, relació, dada, fusió) es fa una foto de tot el diari obert;
+   «Desfés» torna cada element a com era. Les fotos esborrades s'esperen fins que ja no es pot desfer. */
+let holdBlobs = null;
+async function undoable(msg, fn) {
+  const diary = curDiary;
+  const snap = Object.fromEntries(CONTENT.map(k => [k, new Map([...S[k]].map(([id, v]) => [id, structuredClone(v)]))]));
+  const held = holdBlobs = [];
+  try { await fn(); } finally { holdBlobs = null; }
+  let undone = false;
+  toast(msg, { label: 'Desfés', fn: async () => {
+    if (undone || curDiary !== diary) return; undone = true;
+    for (const k of CONTENT) {
+      for (const id of [...S[k].keys()]) if (!snap[k].has(id)) { S[k].delete(id); await del(k, id); }
+      for (const [id, v] of snap[k]) {
+        const cur = S[k].get(id);
+        if (cur && JSON.stringify(cur) === JSON.stringify(v)) continue;
+        S[k].set(id, v); await put(k, v);
+      }
+    }
+    toast('Desfet'); route();
+  } });
+  // passat el temps de desfer, ara sí que s'esborren les fotos que ja no fa servir ningú
+  setTimeout(() => { if (!undone) held.forEach(id => dropBlob(id)); }, 7000);
 }
 const DF = new Intl.DateTimeFormat('ca', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const toDateInput = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -478,7 +537,20 @@ function renderHome() {
 
 // Després de «Clau:», suggereix els valors que ja has fet servir per a aquesta clau
 function showValSugg() {
-  const txt = $('#qt').value, m = txt.match(FIELD_RE);
+  const qt = $('#qt'), txt = qt.value;
+  // «@Nom»: suggereix fitxes per mencionar-les a la nota
+  const at = txt.slice(0, qt.selectionStart ?? txt.length).match(/(?:^|\s)@([\p{L}\p{N}'’ -]{0,25})$/u);
+  const done = at && /\s$/.test(at[1]) && [...S.nodes.values()].some(n => norm(n.name?.trim()) === norm(at[1].trim()));
+  if (at && !done) {
+    const q = norm(at[1].trim());
+    sugg = [...S.nodes.values()].filter(n => n.name?.trim() && n.id !== qActor
+        && (!q || norm(n.name).startsWith(q) || norm(n.name).split(/\s+/).some(w => w.startsWith(q))))
+      .sort((a, b) => (norm(b.name).startsWith(q) - norm(a.name).startsWith(q)) || b.updated - a.updated)
+      .slice(0, 6).map(n => ({ node: n, ment: at[1] }));
+    suggMode = 'val'; suggIdx = sugg.length ? 0 : -1;
+    return paintSugg();
+  }
+  const m = txt.match(FIELD_RE);
   if (!m) return showKeySugg(txt);
   const key = norm(m[1].trim()), q = norm(m[2].trim());
   const seen = new Map();
@@ -582,6 +654,13 @@ const nameOrAlias = t => (/^\p{Ll}/u.test(t) ? { alias: t } : { name: t });
 
 function chooseSugg(i) {
   const s = sugg[i]; if (!s) return;
+  if (s.ment !== undefined) {
+    const qt = $('#qt'), end = qt.selectionStart ?? qt.value.length;
+    const before = qt.value.slice(0, end - s.ment.length) + s.node.name.trim() + ' ';
+    qt.value = before + qt.value.slice(end); qt.focus(); qt.setSelectionRange(before.length, before.length);
+    sugg = []; hideSugg();
+    return;
+  }
   if (s.key !== undefined) {
     const qt = $('#qt');
     qt.value = `${s.key}: `; qt.focus();
@@ -614,7 +693,8 @@ function submitQuick() {
   // «Clau: valor» es desa com a dada de la fitxa; la resta, com a nota
   hideSugg(); sugg = [];
   const m = text.match(/^([^:\n]{1,30}):\s*(\S.*)$/s);
-  if (m) setField(n, m[1].trim().replace(/^\p{Ll}/u, c => c.toUpperCase()), m[2].trim());
+  if (/^!\s*\S/.test(text)) { addEntry(n, { text: text.replace(/^!\s*/, ''), todo: true }, false); toast('Afegit als pendents'); }
+  else if (m) setField(n, m[1].trim().replace(/^\p{Ll}/u, c => c.toUpperCase()), m[2].trim());
   else addEntry(n, { text }, false);
   qt.value = ''; qt.focus();
 }
@@ -729,12 +809,13 @@ function evHTML(e) {
   if (!n) return null;
   switch (e.type) {
     case 'create': return `<span class="evtag">${isP(n) ? 'Persona nova' : 'Lloc nou'}</span> ${N(n)}`;
+    case 'todo-done': return `${N(n)} ${K('✓ fet:')} <s class="gone"><span class="evt">${esc(e.text)}</span></s>`;
     case 'merge': return `${N(n)} ${K('fusionada amb')} ${esc(e.text)}`;
     case 'note': {
       const gone = e.entry && !S.entries.has(e.entry);
       const en = !gone && e.entry && S.entries.get(e.entry);
       const text = en ? en.text : e.text, photo = en ? en.photo : (gone ? null : e.photo);
-      const t = text ? `<span class="evt">${esc(text)}</span>` : (gone && e.photo ? K('(foto)') : '');
+      const t = text ? `${e.todo ? K('⏰ pendent:') + ' ' : ''}<span class="evt">${en ? noteHTML(en) : esc(text)}</span>` : (gone && e.photo ? K('(foto)') : '');
       return `${N(n)} ${gone ? `<s class="gone">${t}</s>` : t}${photo ? `<img class="evph" data-blob="${photo}" alt="">` : ''}`;
     }
     case 'note-edit': return `${N(n)} ${K('nota editada:')} <span class="evt">${esc(e.text)}</span>${e.moved ? ` <small class="muted">(ara amb data ${esc(dayLabel(e.moved))})</small>` : ''}`;
@@ -804,6 +885,14 @@ function upcomingBirthdays(days = 30) {
   }
   return out.sort((a, b) => a.inDays - b.inDays);
 }
+// Pendents («pregunta-li…»): surten a dalt del diari fins que es marquen com a fets
+function todosHTML() {
+  const ts = [...S.entries.values()].filter(e => e.todo && !e.done && S.nodes.has(e.node)).sort((a, b) => a.date - b.date);
+  if (!ts.length) return '';
+  return `<div class="todos"><b class="todoh">⏰ Pendents <span>${ts.length}</span></b>${ts.map(e => `<div class="todoi">
+    <button class="tchk" data-act="todo" data-e="${e.id}" aria-label="Marca com a feta"></button>
+    <span><a href="#/n/${e.node}" class="evn">${nameHTML(S.nodes.get(e.node))}</a> ${noteHTML(e)} <small class="muted">${esc(ago(e.date))}</small></span></div>`).join('')}</div>`;
+}
 function bdaysHTML() {
   const bs = upcomingBirthdays(); if (!bs.length) return '';
   const when = d => d === 0 ? '<b>avui!</b>' : d === 1 ? 'demà' : `d'aquí ${d} dies`;
@@ -836,7 +925,7 @@ function drawIndexList() {
     if (idxKind === 'p' && !isP(n) || idxKind === 'g' && isP(n) || idxKind === 'q' && !unknownsOf(n).length) continue;
     if (!toks.length) { rows.push({ n, sc: 0 }); continue; }
     const name = norm(nameOf(n) + ' ' + (n.alias || ''));
-    const parts = [...n.fields.map(f => ({ t: `${f.k}: ${f.v}` })), ...entriesOf(n.id).map(e => ({ t: e.text || '' })),
+    const parts = [...n.fields.map(f => ({ t: `${f.k}: ${f.v}` })), ...entriesOf(n.id).map(e => ({ t: e.text || '' })), ...mentionsOf(n.id).map(e => ({ t: e.text || '' })),
       ...linksOf(n.id).filter(x => x.link.label).map(x => ({ t: `${nameOf(x.other)} (${x.link.label})` }))];
     const hay = name + ' ' + parts.map(p => norm(p.t)).join(' ');
     if (!toks.every(t => hay.includes(t))) continue;
@@ -867,6 +956,34 @@ function drawIndexList() {
   }).join('') : `<p class="muted gnone">Cap fitxa coincideix amb «${esc(idxQ)}».</p>`;
   hydrate(l);
 }
+// Filtre de dates del diari: tot, últims 7 o 30 dies, o un mes concret («2026-12»)
+let feedRange = 'all';
+const monthKey = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+const monthName = k => { const [y, m] = k.split('-'); return new Date(+y, +m - 1, 1).toLocaleDateString('ca', { month: 'long', year: 'numeric' }).replace(/^de /, ''); };
+function inRange(e) {
+  if (feedRange === 'all') return true;
+  if (/^\d+$/.test(feedRange)) return e.date >= now() - feedRange * 864e5;
+  return monthKey(e.date) === feedRange;
+}
+function rangeBar(evs) {
+  const months = [...new Set(evs.map(e => monthKey(e.date)))].sort().reverse();
+  const opts = [['all', 'Tot el diari'], ['7', 'Últims 7 dies'], ['30', 'Últims 30 dies'], ...months.map(k => [k, monthName(k)])];
+  return `<div class="frange"><select id="frange" aria-label="Període">${opts.map(([k, t]) => `<option value="${k}"${feedRange === k ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></div>`;
+}
+// Resum d'un període: quantes coses noves i de qui s'ha parlat més
+function rangeSummary(evs) {
+  const c = t => evs.filter(e => e.type === t).length;
+  const np = evs.filter(e => e.type === 'create' && S.nodes.has(e.node) && isP(S.nodes.get(e.node))).length;
+  const ng = evs.filter(e => e.type === 'create' && S.nodes.has(e.node) && !isP(S.nodes.get(e.node))).length;
+  const parts = [[np, 'persona nova', 'persones noves'], [ng, 'lloc nou', 'llocs nous'], [c('note'), 'nota', 'notes'],
+    [c('field'), 'dada', 'dades'], [c('link'), 'relació nova', 'relacions noves'], [c('todo-done'), 'pendent fet', 'pendents fets']]
+    .filter(x => x[0]).map(([n, a, b]) => `<b>${n}</b> ${n === 1 ? a : b}`);
+  const cnt = new Map();
+  for (const e of evs) for (const id of [e.node, e.other]) if (S.nodes.has(id)) cnt.set(id, (cnt.get(id) || 0) + 1);
+  const top = [...cnt].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  return `<div class="fsum">${parts.length ? `<p>${parts.join(' · ')}</p>` : '<p class="muted">En aquest període no hi ha res.</p>'}
+    ${top.length ? `<p class="muted">De qui més n'has sabut: ${top.map(([id, k]) => `<a href="#/n/${id}" class="evn">${nameHTML(S.nodes.get(id))}</a> (${k})`).join(', ')}</p>` : ''}</div>`;
+}
 function drawDiary() {
   const el = $('#diary'); if (!el) return;
   drawTabs();
@@ -877,18 +994,20 @@ function drawDiary() {
   if (!evs.length) {
     el.innerHTML = `<div class="empty"><b>El teu diari és buit</b>
       Escriu a dalt de qui parles («el del bigoti», «Bar Manolo»…) i prem Intro: si no existeix, es crea.
-      Després escriu què n'has sabut.<br><br><span class="muted">Truc: «Professió: taxista» es desa com a dada de la fitxa.</span></div>`;
+      Després escriu què n'has sabut.<br><br><span class="muted">Trucs: «Professió: taxista» es desa com a dada de la fitxa; «!preguntar-li per les vacances» queda com a pendent; «@Nom» menciona una altra fitxa.</span></div>`;
     return;
   }
-  let html = bdaysHTML(), last = '';
-  for (const e of evs.slice(0, diaryLimit)) {
+  const fevs = evs.filter(inRange);
+  let html = rangeBar(evs) + (feedRange === 'all' ? todosHTML() + bdaysHTML() : rangeSummary(fevs)), last = '';
+  for (const e of fevs.slice(0, diaryLimit)) {
     const body = evHTML(e); if (!body) continue;
     const k = dayKey(e.date), first = k !== last; last = k;
     html += `<div class="ev ${first ? 'first' : ''}"><div class="evd">${first ? `<b>${esc(dayLabel(e.date))}</b>` : ''}<span>${hm(e.date)}</span></div>
       ${S.nodes.has(e.node) ? `<a class="evav" href="#/n/${e.node}" tabindex="-1">${avatar(S.nodes.get(e.node), 'sm')}</a>` : `<span class="av sm evgone">✕</span>`}<div class="evb">${body}</div></div>`;
   }
-  if (evs.length > diaryLimit) html += `<button class="btn link more" data-act="more">Mostra'n més</button>`;
+  if (fevs.length > diaryLimit) html += `<button class="btn link more" data-act="more">Mostra'n més</button>`;
   el.innerHTML = html;
+  $('#frange').onchange = e => { feedRange = e.target.value; diaryLimit = 100; drawDiary(); };
   hydrate(el);
 }
 
@@ -912,16 +1031,25 @@ function fieldsSec(n) {
       <button class="chip" data-act="fadd" data-k="">+ Altra dada</button></div></section>`;
 }
 function notesSec(n) {
-  const es = entriesOf(n.id);
-  return `<section><h3>Notes i fotos <span>${es.length || ''}</span></h3>
-    <div class="composer"><textarea id="note" rows="2" placeholder="${isP(n) ? 'Què n\'has sabut? «Avui ha dit que treballa a l\'hospital»' : 'Alguna cosa d\'aquest lloc…'}"></textarea>
-      <div class="row"><button class="btn ghost" data-act="note-photo">📷 Foto</button><div class="sp"></div>
+  const own = entriesOf(n.id), es = [...own, ...mentionsOf(n.id)]
+    .sort((a, b) => ((b.todo && !b.done) - (a.todo && !a.done)) || b.date - a.date);
+  const P = isP(n);
+  return `<section><h3>Notes i fotos <span>${own.length || ''}</span></h3>
+    <div class="composer"><textarea id="note" rows="2" placeholder="${P ? 'Què n\'has sabut? «Avui ha dit que treballa a l\'hospital» · @Nom per mencionar algú' : 'Alguna cosa d\'aquest lloc… · @Nom per mencionar algú'}"></textarea>
+      <div class="row"><button class="btn ghost" data-act="note-photo">📷 Foto</button>
+      <button class="btn ghost" data-act="note-todo" title="Una cosa per preguntar o fer: surt a dalt del diari fins que la marquis">⏰ Pendent</button><div class="sp"></div>
       <button class="btn primary" data-act="note-add">Afegeix</button></div></div>
-    ${es.map(e => `<article class="entry"><div class="row"><time>${DF.format(e.date)}</time><div class="sp"></div>
+    ${es.map(e => {
+      const other = e.node !== n.id && S.nodes.get(e.node);
+      return `<article class="entry${e.todo ? ' todo' : ''}${e.done ? ' done' : ''}${other ? ' ment-in' : ''}"><div class="row">
+        ${e.todo ? `<button class="tchk" data-act="todo" data-e="${e.id}" aria-label="${e.done ? 'Torna-la a pendent' : 'Marca com a feta'}">${e.done ? '✓' : ''}</button>` : ''}
+        <time>${e.todo && !e.done ? 'Pendent · ' : ''}${DF.format(e.date)}</time><div class="sp"></div>
+        ${other ? `<small class="muted">a la fitxa de <a href="#/n/${other.id}">${nameHTML(other)}</a></small>` : `
         <button class="icon-btn sm" data-act="e-edit" data-e="${e.id}" aria-label="Edita">✎</button>
-        <button class="icon-btn sm" data-act="e-del" data-e="${e.id}" aria-label="Esborra">✕</button></div>
+        <button class="icon-btn sm" data-act="e-del" data-e="${e.id}" aria-label="Esborra">✕</button>`}</div>
       ${e.photo ? `<img class="ephoto" data-blob="${e.photo}" data-act="view" data-e="${e.id}" alt="">` : ''}
-      ${e.text ? `<p>${esc(e.text)}</p>` : ''}</article>`).join('')}</section>`;
+      ${e.text ? `<p>${noteHTML(e)}</p>` : ''}</article>`;
+    }).join('')}</section>`;
 }
 
 // Historial d'una fitxa: tot el que ha passat amb ella (dades, relacions, noms…), del més nou al més vell
@@ -947,6 +1075,19 @@ async function shareNode(n) {
   const text = nodeText(n);
   if (navigator.share && matchMedia('(pointer: coarse)').matches) { try { await navigator.share({ title: nameOf(n), text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   try { await navigator.clipboard.writeText(text); toast('Fitxa copiada'); } catch { toast("No s'ha pogut copiar"); }
+}
+
+// Persones d'un lloc, agrupades per departament / equip / càrrec si en tenen
+function peopleGrid(people) {
+  const cell = ({ link, other }) => `<a class="pcell" href="#/n/${other.id}">${avatar(other, 'lg')}<b>${nameHTML(other)}</b>${link.label ? `<small>${esc(link.label)}</small>` : (other.name && other.alias ? `<small>${esc(other.alias)}</small>` : '')}</a>`;
+  const add = `<button class="pcell add" data-act="quick-person"><span class="plus">＋</span><b>Persona nova</b><small>buida, ja l'aniràs omplint</small></button>`;
+  const key = subgroupKey(people.map(x => x.other));
+  if (!key) return `<div class="pgrid">${people.map(cell).join('')}${add}</div>`;
+  const by = new Map();
+  for (const x of people) { const g = subgroupOf(x.other, key); const k = norm(g); if (!by.has(k)) by.set(k, { g, xs: [] }); by.get(k).xs.push(x); }
+  const gs = [...by.values()].sort((a, b) => (!a.g - !b.g) || a.g.localeCompare(b.g, 'ca'));
+  return gs.map(({ g, xs }) => `<h4 class="pgh">${g ? esc(g) : `Sense ${esc(key.toLowerCase())}`} <span>${xs.length}</span></h4>
+    <div class="pgrid">${xs.map(cell).join('')}</div>`).join('') + `<div class="pgrid">${add}</div>`;
 }
 
 let curId = null;
@@ -978,10 +1119,7 @@ function renderNode(id) {
          ${linkRows(people, 'Relació: parella, germà, amics, companys…')}
          <button class="btn link" data-act="link" data-kind="person">＋ Relaciona amb una persona</button></section>
        ${notesSec(n)}`
-    : `<section><h3>Persones <span>${people.length || ''}</span></h3><div class="pgrid">
-         ${people.map(({ link, other }) => `<a class="pcell" href="#/n/${other.id}">${avatar(other, 'lg')}<b>${nameHTML(other)}</b>${link.label ? `<small>${esc(link.label)}</small>` : (other.name && other.alias ? `<small>${esc(other.alias)}</small>` : '')}</a>`).join('')}
-         <button class="pcell add" data-act="quick-person"><span class="plus">＋</span><b>Persona nova</b><small>buida, ja l'aniràs omplint</small></button>
-       </div><button class="btn link" data-act="link" data-kind="person">＋ Afegeix una persona que ja tens</button></section>
+    : `<section><h3>Persones <span>${people.length || ''}</span></h3>${peopleGrid(people)}<button class="btn link" data-act="link" data-kind="person">＋ Afegeix una persona que ja tens</button></section>
        ${notesSec(n)}${fieldsSec(n)}${groupsSec}`;
 
   app.innerHTML = `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Enrere">${ICON.back}</button>
@@ -1042,9 +1180,10 @@ document.addEventListener('click', async e => {
     case 'unlink': {
       const l = S.links.get(t.dataset.link);
       const other = S.nodes.get(l.a === n.id ? l.b : l.a);
-      if (!(await confirmDlg('Treure la relació?', `${esc(nameOf(n))} ↔ ${esc(nameOf(other))}. Les fitxes no s'esborren.`, 'Treu-la'))) return;
-      await removeLink(l.id);
-      logAct({ type: 'unlink', node: n.id, other: other.id, text: l.label, link: l.id });
+      await undoable('Relació treta', async () => {
+        await removeLink(l.id);
+        logAct({ type: 'unlink', node: n.id, other: other.id, text: l.label, link: l.id });
+      });
       renderNode(n.id);
       break;
     }
@@ -1056,8 +1195,9 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'fdel': {
-      const [f] = n.fields.splice(+t.dataset.i, 1); saveNode(n);
-      if (f && (f.k.trim() || f.v.trim())) logAct({ type: 'field-del', node: n.id, k: f.k.trim(), v: f.v.trim() });
+      const f = n.fields[+t.dataset.i];
+      const go = async () => { n.fields.splice(+t.dataset.i, 1); await saveNode(n); if (f && (f.k.trim() || f.v.trim())) logAct({ type: 'field-del', node: n.id, k: f.k.trim(), v: f.v.trim() }); };
+      if (f && (f.k.trim() || f.v.trim())) await undoable('Dada treta', go); else await go();
       renderNode(n.id);
       break;
     }
@@ -1065,6 +1205,20 @@ document.addEventListener('click', async e => {
       const ta = $('#note'), text = ta.value.trim();
       if (!text) { ta.focus(); return; }
       addEntry(n, { text });
+      break;
+    }
+    case 'note-todo': {
+      const ta = $('#note'), text = ta.value.trim();
+      if (!text) { ta.focus(); toast('Escriu què has de preguntar o fer'); return; }
+      addEntry(n, { text, todo: true });
+      break;
+    }
+    case 'todo': {
+      const en = S.entries.get(t.dataset.e); if (!en) return;
+      en.done = en.done ? null : now(); await put('entries', en);
+      if (en.done) logAct({ type: 'todo-done', node: en.node, entry: en.id, text: en.text });
+      else for (const ev of [...S.log.values()]) if (ev.type === 'todo-done' && ev.entry === en.id) { S.log.delete(ev.id); await del('log', ev.id); }
+      if (onDiaryHome()) drawDiary(); else if (curId) renderNode(curId);
       break;
     }
     case 'note-photo': {
@@ -1086,6 +1240,7 @@ document.addEventListener('click', async e => {
       if (!r) return;
       const oldText = en.text, oldDate = en.date;
       en.text = r.text.trim();
+      const ment = findMentions(en.text, n.id); if (ment.length) en.ment = ment; else delete en.ment;
       if (r.date && r.date !== toDateInput(en.date)) en.date = new Date(r.date + 'T12:00').getTime();
       await put('entries', en);
       if (en.text !== oldText || en.date !== oldDate)
@@ -1094,10 +1249,11 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'e-del': {
-      if (!(await confirmDlg('Esborrar la nota?', 'No es pot desfer.', 'Esborra'))) return;
       const en = S.entries.get(t.dataset.e);
-      S.entries.delete(en.id); await del('entries', en.id); await dropBlob(en.photo);
-      logAct({ type: 'note-del', node: n.id, text: en.text, hadPhoto: !!en.photo, entry: en.id });
+      await undoable('Nota esborrada', async () => {
+        S.entries.delete(en.id); await del('entries', en.id); await dropBlob(en.photo);
+        logAct({ type: 'note-del', node: n.id, text: en.text, hadPhoto: !!en.photo, entry: en.id });
+      });
       renderNode(n.id);
       break;
     }
@@ -1110,26 +1266,28 @@ document.addEventListener('click', async e => {
         const other = await pick({ title: `Fusiona «${nameOf(n)}» amb…`, kind: n.kind, exclude: new Set([n.id]) });
         if (!other?.id) return;
         if (!(await confirmDlg(`Fusionar amb «${nameOf(other)}»?`, `Les dades, notes, fotos i relacions de «${esc(nameOf(n))}» passaran a «${esc(nameOf(other))}», i «${esc(nameOf(n))}» desapareixerà.`, 'Fusiona'))) return;
-        await mergeNodes(n, other); curId = null;
-        toast('Fitxes fusionades'); location.replace('#/n/' + other.id);
+        curId = null;
+        await undoable('Fitxes fusionades', () => mergeNodes(n, other));
+        location.replace('#/n/' + other.id);
         return;
       }
       if (k !== 'del') return;
       const extra = isP(n) ? '' : ' Les persones que hi ha no s\'esborren.';
-      if (!(await confirmDlg(`Eliminar «${nameOf(n)}»?`, `S'esborraran totes les seves dades, notes i fotos.${extra} No es pot desfer.`))) return;
+      if (!(await confirmDlg(`Eliminar «${nameOf(n)}»?`, `S'esborraran totes les seves dades, notes i fotos.${extra} Ho podràs desfer durant uns segons.`))) return;
       const snap = { name: nameOf(n), kind: n.kind, emoji: n.emoji };
-      await deleteNode(n.id); curId = null;
-      logAct({ type: 'delete', node: n.id, ...snap });
-      toast('Eliminat'); goBack();
+      curId = null;
+      await undoable('Eliminat', async () => { await deleteNode(n.id); logAct({ type: 'delete', node: n.id, ...snap }); });
+      goBack();
       break;
     }
   }
 });
 
-function addEntry(n, { text = '', photo = null }, rerender = true) {
-  const en = { id: uid(), node: n.id, text, photo, date: now() };
+function addEntry(n, { text = '', photo = null, todo = false }, rerender = true) {
+  const ment = findMentions(text, n.id);
+  const en = { id: uid(), node: n.id, text, photo, date: now(), ...(ment.length ? { ment } : {}), ...(todo ? { todo: true, done: null } : {}) };
   S.entries.set(en.id, en); put('entries', en); saveNode(n);
-  logAct({ type: 'note', node: n.id, text, photo, entry: en.id });
+  logAct({ type: 'note', node: n.id, text, photo, entry: en.id, ...(todo ? { todo: true } : {}) });
   if (rerender) renderNode(n.id);
 }
 function setField(n, k, v) {
@@ -1252,6 +1410,28 @@ async function importAll() {
   toast('Còpia importada');
   route();
 }
+// Importa una còpia com a diari nou. Tots els identificadors es renoven perquè no trepitgi el diari original.
+async function importAsNew() {
+  const f = await pickFile('application/json,.json'); if (!f) return;
+  let data;
+  try { data = JSON.parse(await f.text()); } catch { return toast('Aquest fitxer no és una còpia vàlida'); }
+  if (data?.app !== 'gossip' || !Array.isArray(data.nodes)) return toast('Aquest fitxer no és una còpia de Gossip');
+  const r = await diaryForm({ name: data.diary || f.name.replace(/\.json$/i, ''), color: COVERS[0] }); if (!r) return;
+  const M = new Map(), id = x => x ? (M.has(x) ? M.get(x) : (M.set(x, uid()), M.get(x))) : x;
+  data.entries ||= []; data.links ||= []; data.blobs ||= [];
+  const log = data.log || backfillEvents(data.nodes, data.entries, data.links);
+  for (const n of data.nodes) { n.id = id(n.id); n.photo = id(n.photo); }
+  for (const e of data.entries) { e.id = id(e.id); e.node = id(e.node); e.photo = id(e.photo); e.ment?.forEach(m => m.id = id(m.id)); }
+  for (const l of data.links) { l.id = id(l.id); l.a = id(l.a); l.b = id(l.b); }
+  for (const e of log) for (const k of ['id', 'node', 'other', 'entry', 'link', 'photo']) if (e[k]) e[k] = id(e[k]);
+  const d = { id: uid(), name: r.name, color: r.color, owner: myUid || null, ownerEmail: myEmail || '', public: false, editors: [], readers: [], created: now() };
+  S.diaries.set(d.id, d); await put('diaries', d);
+  for (const b of data.blobs) await put('blobs', { id: id(b.id), type: b.type, data: b64ToAb(b.data), diary: d.id });
+  for (const [k, arr] of [['nodes', data.nodes], ['entries', data.entries], ['links', data.links], ['log', log]])
+    for (const x of arr) { delete x._ts; await put(k, { ...x, diary: d.id }); }
+  toast(`«${r.name}» importat: ${data.nodes.length} fitxes`);
+  location.hash = '#/d/' + d.id;
+}
 /* ---------- Tema ---------- */
 const THEMES = { auto: 'Automàtic (com el sistema)', light: 'Clar', dark: 'Fosc' };
 const isDark = () => document.documentElement.dataset.theme === 'dark'
@@ -1279,6 +1459,7 @@ async function mainMenu() {
     <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
   const k = await sheet('Gossip', [
     { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
+    { k: 'impnew', label: '⬇︎ Importa una còpia com a diari nou' },
     ...(syncOn() ? [{ k: 'trash', label: '♻ Recupera un diari eliminat' }] : []),
     { k: 'about', label: `ⓘ Quant a Gossip · v${VERSION}` },
     { k: 'reset', label: '⚠ Reset: esborra totes les dades', danger: true }], note);
@@ -1289,6 +1470,7 @@ async function mainMenu() {
   if (k === 'theme') themeMenu();
   if (k === 'reset') resetAll();
   if (k === 'trash') trashMenu();
+  if (k === 'impnew') importAsNew();
 }
 // Diaris que has eliminat: el contingut encara és al núvol i es poden tornar a posar
 async function trashMenu() {
@@ -1623,6 +1805,13 @@ const REL = {
   place: { label: 'Llocs i grups' },
 };
 const REL_ORDER = ['fam', 'ally', 'other', 'enemy', 'place'];
+// Com s'agrupa la gent d'un lloc: per la primera d'aquestes dades que tinguin almenys dues persones
+const GROUP_BY = ['Departament', 'Equip', 'Àrea', 'Secció', 'Càrrec', 'Professió', 'Paper'];
+const subgroupOf = (p, k) => p.fields.find(f => norm(f.k.trim()) === norm(k))?.v.trim() || '';
+function subgroupKey(people) {
+  for (const k of GROUP_BY) if (people.filter(p => subgroupOf(p, k)).length >= 2) return k;
+  return null;
+}
 function relCat(label, other) {
   if (other && other.kind === 'group') return 'place';
   // mana la paraula clau que surt primer («el va empresonar per salvar el pare» → enemic)
@@ -1691,22 +1880,33 @@ function renderGraph(startId) {
       groups[o.cat].push(o);
     }
     const used = REL_ORDER.filter(k => groups[k].length);
-    const count = used.reduce((a, k) => a + groups[k].length, 0);
-    if (!count) return;
-    const slots = count + (used.length > 1 ? used.length : 0); // un buit entre sectors
-    const R = Math.max(150, slots * SLOT / (2 * Math.PI));
-    let i = 0;
+    if (!used.length) return;
+    // si el del mig és un lloc, la gent s'agrupa per departament / equip (amb un buit i el nom de cada grup)
+    const key = !isP(c.n) && subgroupKey(used.flatMap(k => groups[k]).filter(o => isP(o.n)).map(o => o.n));
+    const sg = o => key && isP(o.n) ? subgroupOf(o.n, key) : null;
+    const seq = [], secs = [], subs = [];
     for (const k of used) {
-      const list = groups[k].sort((a, b) => a.label.localeCompare(b.label));
-      const a0 = i;
+      if (seq.length) seq.push(null); // un buit entre sectors
+      const a0 = seq.length;
+      const list = groups[k].sort((a, b) => (sg(a) || '\uffff').localeCompare(sg(b) || '\uffff', 'ca') || a.label.localeCompare(b.label));
+      let cur, s0;
       for (const o of list) {
-        o.ang = i / slots * Math.PI * 2 - Math.PI / 2;
-        o.tx = Math.cos(o.ang) * R; o.ty = Math.sin(o.ang) * R; i++;
+        const g = sg(o);
+        if (g !== null && norm(g) !== norm(cur ?? '\u0000')) {
+          if (cur != null) { if (cur) subs.push({ t: cur, a: s0, b: seq.length - 1 }); seq.push(null); }
+          cur = g; s0 = seq.length;
+        }
+        seq.push(o);
       }
-      const mid = ((a0 + i - 1) / 2) / slots * Math.PI * 2 - Math.PI / 2;
-      if (used.length > 1) sectors.push({ k, ang: mid, r: R * 0.66 });
-      if (used.length > 1) i++;
+      if (cur) subs.push({ t: cur, a: s0, b: seq.length - 1 });
+      secs.push({ k, a: a0, b: seq.length - 1 });
     }
+    const slots = seq.length + (used.length > 1 ? 1 : 0);
+    const R = Math.max(150, slots * SLOT / (2 * Math.PI));
+    const angle = i => i / slots * Math.PI * 2 - Math.PI / 2;
+    seq.forEach((o, i) => { if (!o) return; o.ang = angle(i); o.tx = Math.cos(o.ang) * R; o.ty = Math.sin(o.ang) * R; });
+    if (used.length > 1) for (const x of secs) sectors.push({ k: x.k, ang: angle((x.a + x.b) / 2), r: R * (subs.length ? 0.42 : 0.66) });
+    for (const x of subs) sectors.push({ t: x.t, ang: angle((x.a + x.b) / 2), r: R * 0.74 });
     c.R = R;
   }
   // Mou els nodes (i la vista) fins a la disposició nova
@@ -1759,9 +1959,9 @@ function renderGraph(startId) {
     {
       ctx.font = `${px(10)}px "Share Tech Mono", ui-monospace, monospace`;
       for (const sc of sectors) {
-        const x = Math.cos(sc.ang) * sc.r, y = Math.sin(sc.ang) * sc.r, t = REL[sc.k].label.toUpperCase();
+        const x = Math.cos(sc.ang) * sc.r, y = Math.sin(sc.ang) * sc.r, t = (sc.t || REL[sc.k].label).toUpperCase();
         ctx.lineWidth = px(4); ctx.strokeStyle = C.bg; ctx.strokeText(t, x, y);
-        ctx.fillStyle = catColor(sc.k); ctx.fillText(t, x, y);
+        ctx.fillStyle = sc.t ? C.fg : catColor(sc.k); ctx.fillText(t, x, y);
       }
     }
     for (const o of N) {

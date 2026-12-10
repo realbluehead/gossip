@@ -449,3 +449,28 @@ mark { background: color-mix(in srgb, var(--acc) 30%, transparent); color: inher
 .hrow time { flex: none; width: 64px; font: 400 11px var(--f-mono); color: var(--muted); padding-top: 2px; }
 .hrow > div { min-width: 0; }
 .hrow .evph { max-width: 120px; }
+/* Avís amb botó (Desfés) */
+.toast.act { pointer-events: auto; display: flex; align-items: center; gap: 14px; }
+.toast button { color: var(--fg); font: inherit; text-decoration: underline; text-underline-offset: 3px; padding: 2px 0; }
+/* Persones d'un lloc agrupades */
+.pgh { display: flex; gap: 8px; align-items: baseline; margin: 14px 0 6px; font: 400 12px var(--f-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--acc); }
+.pgh span { color: var(--muted); }
+/* Pendents */
+.todos { margin: 4px 0 10px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--acc) 45%, transparent); border-radius: 3px; background: var(--bg); position: relative; z-index: 1; }
+.todoh { display: block; font: 400 11px var(--f-mono); letter-spacing: .15em; text-transform: uppercase; color: var(--acc); margin-bottom: 4px; }
+.todoh span { color: var(--muted); }
+.todoi { display: flex; gap: 10px; align-items: flex-start; padding: 5px 0; }
+.todoi + .todoi { border-top: 1px dashed var(--line); }
+.tchk { flex: none; width: 20px; height: 20px; border: 1.5px solid var(--acc); border-radius: 3px; color: var(--acc); font-size: 13px; line-height: 1; display: grid; place-items: center; }
+.tchk:hover { background: var(--acc-soft); }
+.entry .row .tchk { margin-right: 2px; }
+.entry.todo:not(.done) { border-color: color-mix(in srgb, var(--acc) 55%, transparent); }
+.entry.done p { text-decoration: line-through; opacity: .6; }
+.entry.ment-in { opacity: .85; border-style: dashed; }
+.entry.ment-in small a { color: inherit; }
+a.ment { color: var(--acc); text-decoration: none; border-bottom: 1px dotted currentColor; }
+/* Període del diari i resum */
+.frange { display: flex; justify-content: flex-end; margin: 2px 0 8px; position: relative; z-index: 1; }
+.frange select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--card); color: var(--fg); font: inherit; font-size: 12px; }
+.fsum { margin: 0 0 12px; padding: 10px 12px; border: 1px dashed color-mix(in srgb, var(--acc) 45%, transparent); border-radius: 3px; background: var(--bg); position: relative; z-index: 1; font-size: 14px; }
+.fsum p { margin: 0; } .fsum p + p { margin-top: 6px; }
