@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.2.1';
+const VERSION = '2.3.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1412,9 +1412,6 @@ const neighbors = id => linksOf(id).map(x => x.other.id);
 function graphStart(id) {
   G.shown = new Set([id, ...neighbors(id)]); G.open = new Set([id]); G.sel = id;
 }
-function graphExpand(id) {
-  G.open.add(id); for (const o of neighbors(id)) G.shown.add(o);
-}
 
 function renderGraph(startId) {
   curId = null;
@@ -1589,24 +1586,26 @@ function renderGraph(startId) {
     gsel.hidden = false;
     gsel.innerHTML = `${avatar(n, 'sm')}<div class="grow"><b class="ell">${nameHTML(n)}</b>
       <small class="muted">${total} ${total === 1 ? 'relació' : 'relacions'}${o?.hidden ? ` · ${o.hidden} per mostrar` : ''}</small></div>
-      ${o?.hidden ? `<button class="btn ghost" data-gs="expand">Expandeix</button>` : ''}
       <a class="btn primary" href="#/n/${n.id}">Fitxa</a>`;
     hydrate(gsel);
   }
   gsel.addEventListener('click', e => {
-    if (e.target.closest('[data-gs="expand"]')) expand(G.sel);
-    else if (e.target.closest('a')) savePos();
+    if (e.target.closest('a')) savePos();
   });
-  function expand(id) {
+  // Anar a un node: es queda ell i les seves relacions directes; la resta (2n grau i més) desapareix.
+  // Els que ja hi eren mantenen la posició; els nous surten al seu voltant.
+  function focus(id) {
     const o = objs.get(id); if (!o) return;
-    const before = G.shown.size;
-    graphExpand(id); rebuild(o);
-    if (G.shown.size === before) { toast('No té més relacions'); draw(); drawSel(); return; }
+    graphStart(id);
+    for (const k of [...objs.keys()]) if (!G.shown.has(k)) objs.delete(k);
+    rebuild(o);
     alpha = 1; o.fixed = true; for (let i = 0; i < 200; i++) tick(); o.fixed = false;
-    // si algun node queda fora de la pantalla, reencaixa la vista
-    const out = N.some(n => { const sx = n.x * view.k + view.x, sy = n.y * view.k + view.y; return sx < 20 || sx > W - 20 || sy < 20 || sy > H - 90; });
-    if (out) fit(); else draw();
-    alpha = Math.min(alpha, 0.1); kick(alpha); drawSel();
+    alpha = Math.min(alpha, 0.1); kick(alpha);
+    // si algun node queda fora de la pantalla, reencaixa la vista; si no, centra el node
+    const out = N.some(n => { const sx = W / 2 + (n.x - o.x) * view.k, sy = (H - 70) / 2 + (n.y - o.y) * view.k;
+      return sx < 20 || sx > W - 20 || sy < 20 || sy > H - 90; });
+    if (out) { fit(); draw(); } else center(o);
+    drawSel();
   }
   function select(id) { G.sel = id; draw(); drawSel(); }
   // Desplaça la vista suaument fins a tenir el node al mig (deixant lloc per a la barra de baix)
@@ -1660,7 +1659,7 @@ function renderGraph(startId) {
     const id = e.target.closest('[data-id]')?.dataset.id; if (!id) return;
     gq.value = ''; gq.blur(); showList(false);
     const o = objs.get(id);
-    if (o && G.shown.has(id)) { select(id); center(o); return; } // ja és al mapa: només el centra
+    if (o && G.shown.has(id)) { focus(id); return; } // ja és al mapa: hi anem
     graphStart(id);
     objs.clear(); pos.clear(); rebuild(); settle(); drawSel();
   });
@@ -1700,7 +1699,8 @@ function renderGraph(startId) {
       const o = drag.node, t = performance.now();
       // un toc: selecciona i centra · doble toc: obre la fitxa
       if (o && lastTap && lastTap.id === o.n.id && t - lastTap.t < 350) { lastTap = null; savePos(); location.hash = '#/n/' + o.n.id; }
-      else { lastTap = o ? { id: o.n.id, t } : null; select(o ? o.n.id : null); if (o) center(o); }
+      else if (o) { lastTap = { id: o.n.id, t }; if (o.n.id === G.sel) center(o); else focus(o.n.id); }
+      else { lastTap = null; select(null); }
     }
     if (drag?.node) drag.node.fixed = false;
     drag = null;
