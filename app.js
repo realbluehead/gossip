@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1474,6 +1474,7 @@ function renderGraph(startId) {
   // Disposició en sectors: el node triat al mig; els veïns en cercle, agrupats per tipus de relació.
   // Les posicions es calculen (no hi ha simulació), així que res no se superposa.
   let sectors = [];
+  const SLOT = 62; // espai de cada veí al cercle: hi cap un lloc (quadrat de 52) amb marge
   function layout() {
     sectors = [];
     const c = objs.get(G.sel) || N[0]; if (!c) return;
@@ -1488,7 +1489,7 @@ function renderGraph(startId) {
     const count = used.reduce((a, k) => a + groups[k].length, 0);
     if (!count) return;
     const slots = count + (used.length > 1 ? used.length : 0); // un buit entre sectors
-    const R = Math.max(150, slots * 50 / (2 * Math.PI));
+    const R = Math.max(150, slots * SLOT / (2 * Math.PI));
     let i = 0;
     for (const k of used) {
       const list = groups[k].sort((a, b) => a.label.localeCompare(b.label));
@@ -1535,7 +1536,7 @@ function renderGraph(startId) {
     ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.x, dpr * view.y);
     const sel = G.sel && objs.get(G.sel);
     // mida mínima dels nodes en pantalla (sense que es toquin entre veïns)
-    const rmin = Math.min(11, 50 * view.k * 0.42) / view.k;
+    const rmin = Math.min(11, SLOT * view.k * 0.42) / view.k;
     for (const o of N) o.r = Math.max(o.r0, o === sel ? 16 / view.k : rmin);
     // relacions entre veïns: molt suaus, per no tapar res
     ctx.lineWidth = 1; ctx.strokeStyle = C.line; ctx.globalAlpha = 0.35;
@@ -1587,7 +1588,7 @@ function renderGraph(startId) {
       }
       {
         const mc = o === sel ? 26 : maxChars(), txt = o.label.length > mc ? o.label.slice(0, mc - 1) + '…' : o.label;
-        const gap = 50 * view.k; // espai en pantalla entre dos veïns
+        const gap = SLOT * view.k; // espai en pantalla entre dos veïns
         if (o === sel && sectors.length) { /* el nom ja surt a la barra de baix */ }
         else if (o.ang == null || o === sel) {
           ctx.font = `${px(13)}px "Share Tech Mono", ui-monospace, monospace`;
