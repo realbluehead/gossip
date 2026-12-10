@@ -31,6 +31,7 @@ window.gossipAPI = {
       out.push({
         id: n.id, kind: n.kind === 'person' ? 'persona' : 'lloc', name: n.name || '', alias: n.alias || '',
         fields: Object.fromEntries(n.fields.map(f => [f.k, f.v])),
+        tags: n.tags || [],
         links: linksOf(n.id).map(({ link, other }) => (other.name || other.alias || other.id) + (link.label ? ' (' + link.label + ')' : '')),
         notes: entriesOf(n.id).slice(0, 5).map(e => e.text).filter(Boolean),
       });
@@ -42,8 +43,9 @@ window.gossipAPI = {
   //  { op:'alias', node, alias }                                posa o canvia el «com el reconec» / descripció del lloc
   //  { op:'rename', node, name }
   //  { op:'field', node, k, v }                                 dada clau: valor (si la clau ja hi és, la substitueix)
-  //  { op:'note', node, text, todo? }                           nota (el que n'has sabut); todo:true = pendent («pregunta-li…»). «@Nom» menciona una altra fitxa
+  //  { op:'note', node, text, todo? }                           nota (el que n'has sabut); todo:true = pendent («pregunta-li…»), amb due:'AAAA-MM-DD' opcional (si no, es dedueix del text: «dijous», «demà»…). «@Nom» menciona una altra fitxa
   //  { op:'link', a, b, label }                                 relació; si ja existeix i l'etiqueta canvia, l'actualitza
+  //  { op:'tag', node, tag | tags:[] }                       etiquetes de la fitxa (#candidat, #futbol…)
   //  { op:'merge', node, into }                                fusiona dues fitxes que són la mateixa (queda «into»)
   async apply(ops) {
     const refs = {}, log = [];
@@ -86,6 +88,7 @@ window.gossipAPI = {
         } else if (o.op === 'note') {
           if (entriesOf(n.id).some(e => norm(e.text || '') === norm(o.text))) { log.push('= nota repetida'); continue; }
           addEntry(n, { text: o.text, todo: !!o.todo }, false);
+          if (o.todo && o.due) { const en = [...S.entries.values()].filter(e => e.node === n.id).sort((a, b) => b.date - a.date)[0]; en.due = new Date(o.due + 'T12:00').getTime(); await put('entries', en); }
           log.push((o.todo ? '⏰ ' : '✎ ') + nameOf(n) + ': ' + o.text.slice(0, 60));
         } else if (o.op === 'link') {
           const b = find(o.b);
@@ -101,6 +104,10 @@ window.gossipAPI = {
             addLink(n.id, b.id, o.label || '');
             log.push('↔ ' + nameOf(n) + ' ↔ ' + nameOf(b) + (o.label ? ' (' + o.label + ')' : ''));
           }
+        } else if (o.op === 'tag') {
+          // { op:'tag', node, tag }  (o tags: [..]) etiqueta la fitxa: #candidat, #futbol…
+          const add = addTags(n, [].concat(o.tags || o.tag || []));
+          log.push((add.length ? '# ' : '= ') + nameOf(n) + ' ' + [].concat(o.tags || o.tag || []).map(t => '#' + cleanTag(t)).join(' '));
         } else if (o.op === 'merge') {
           // { op:'merge', node, into }: «node» i «into» són la mateixa fitxa; queda «into»
           const into = find(o.into);

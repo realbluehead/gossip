@@ -480,3 +480,37 @@ a.ment { color: var(--acc); text-decoration: none; border-bottom: 1px dotted cur
 .qmic:hover { color: var(--acc); }
 .qmic.rec, .btn.rec { color: #fff; background: #e0567a; animation: recp 1.2s ease-in-out infinite; }
 @keyframes recp { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, #e0567a 30%, transparent); } }
+/* Pendents amb data */
+.due { font: 400 11px var(--f-mono); letter-spacing: .04em; color: var(--muted); white-space: nowrap; }
+.due.soon { color: var(--acc); }
+.due.today { color: var(--acc); font-weight: 700; }
+.due.late { color: var(--danger); font-weight: 700; }
+.todos.urgent { border-color: var(--acc); box-shadow: 0 0 18px var(--glow); }
+/* Etiquetes */
+.tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
+.tag { display: inline-flex; align-items: center; border: 1px solid color-mix(in srgb, var(--acc) 45%, transparent); border-radius: 12px; font: 400 12px var(--f-mono); color: var(--acc); background: var(--acc-soft); }
+.tags .tag button { padding: 3px 4px 3px 9px; color: inherit; font: inherit; }
+.tags .tag button + button { padding: 3px 8px 3px 2px; opacity: .6; }
+.tagl { margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.tagl .tag { padding: 1px 8px; }
+.htag { color: var(--acc); font: inherit; padding: 0; }
+.htag:hover { text-decoration: underline; }
+.ixtags:empty { display: none; }
+.chip.tagc { border-radius: 12px; }
+/* Prepara'm */
+dialog.prep { width: min(560px, calc(100vw - 24px)); }
+.prepw { padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 85dvh; overflow: auto; }
+.prephd { display: flex; gap: 12px; align-items: flex-start; }
+.prephd > div { flex: 1; min-width: 0; }
+.prephd h3 { margin: 0; font: 400 18px var(--f-disp); letter-spacing: .06em; }
+.prephd p { margin: 2px 0 0; font-size: 13px; }
+.prepb { margin: 0; padding: 6px 10px; border-radius: 3px; background: var(--acc-soft); }
+.prepw section h4 { margin: 4px 0 4px; font: 400 11px var(--f-mono); text-transform: uppercase; letter-spacing: .15em; color: var(--acc); }
+.prepw section p { margin: 3px 0; font-size: 14px; }
+.prepw dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0; font-size: 14px; }
+.prepw dt { color: var(--muted); }
+.prepw dd { margin: 0; }
+.prepp { display: inline-block; margin: 0 12px 4px 0; font-size: 14px; }
+.prepw .actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.prepw .actions .sp { flex: 1; }
+.prepw section { margin: 0; padding: 0; border: 0; }

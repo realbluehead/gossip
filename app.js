@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.8.0';
+const VERSION = '2.9.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -24,6 +24,7 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>',
+  prep: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
@@ -221,12 +222,38 @@ function findMentions(text, selfId) {
   }
   return out;
 }
-// Text d'una nota amb les mencions convertides en enllaços a la fitxa
+// Text d'una nota amb les mencions convertides en enllaços a la fitxa i les #etiquetes destacades
 function noteHTML(e) {
   let h = esc(e.text || '');
   for (const m of e.ment || []) if (S.nodes.has(m.id)) h = h.split(esc(m.t)).join(`<a href="#/n/${m.id}" class="ment">${esc(m.t)}</a>`);
-  return h;
+  return h.replace(TAG_RE, (all, pre, t) => `${pre}<button class="htag" data-act="tag-go" data-t="${t.toLowerCase()}">#${t}</button>`);
 }
+/* ---------- Etiquetes (#candidat, #futbol…) ---------- */
+const TAG_RE = /(^|[\s(])#([\p{L}\p{N}][\p{L}\p{N}_-]{1,29})/gu;
+const tagsOf = n => n.tags || [];
+const tagsInText = text => [...String(text || '').matchAll(TAG_RE)].map(m => m[2].toLowerCase());
+const cleanTag = t => String(t || '').trim().replace(/^#+/, '').replace(/\s+/g, '-').toLowerCase().slice(0, 30);
+function addTags(n, tags) {
+  const have = new Set(tagsOf(n).map(norm)), add = [];
+  for (const t of tags.map(cleanTag)) if (t && !have.has(norm(t))) { have.add(norm(t)); add.push(t); }
+  if (!add.length) return [];
+  n.tags = [...tagsOf(n), ...add]; saveNode(n);
+  for (const t of add) logAct({ type: 'tag', node: n.id, text: t });
+  return add;
+}
+function removeTag(n, t) {
+  const before = tagsOf(n).length;
+  n.tags = tagsOf(n).filter(x => norm(x) !== norm(t));
+  if (n.tags.length === before) return;
+  saveNode(n); logAct({ type: 'untag', node: n.id, text: t });
+}
+// Totes les etiquetes del diari, de la més usada a la menys
+function allTags() {
+  const m = new Map();
+  for (const n of S.nodes.values()) for (const t of tagsOf(n)) { const k = norm(t); const c = m.get(k) || { t, count: 0 }; c.count++; m.set(k, c); }
+  return [...m.values()].sort((a, b) => b.count - a.count || a.t.localeCompare(b.t, 'ca'));
+}
+const tagsInline = n => tagsOf(n).length ? `<p class="tagl">${tagsOf(n).map(t => `<span class="tag">#${esc(t)}</span>`).join(' ')}</p>` : '';
 
 function saveNode(n) { n.updated = now(); S.nodes.set(n.id, n); return put('nodes', n); }
 function touch(id) { const n = S.nodes.get(id); if (n) return saveNode(n); }
@@ -275,6 +302,7 @@ async function mergeNodes(src, dst) {
   if (!dst.alias && src.alias) dst.alias = src.alias;
   else if (src.alias && norm(src.alias) !== norm(dst.alias) && !norm(dst.alias).includes(norm(src.alias))) dst.alias += ' · ' + src.alias;
   if (!dst.photo && src.photo) { dst.photo = src.photo; src.photo = null; }
+  if (tagsOf(src).length) dst.tags = [...tagsOf(dst), ...tagsOf(src).filter(t => !tagsOf(dst).some(x => norm(x) === norm(t)))];
   for (const f of src.fields) {
     const cur = dst.fields.find(g => norm(g.k) === norm(f.k));
     if (!cur) dst.fields.push({ k: f.k, v: f.v });
@@ -733,7 +761,10 @@ function submitQuick() {
   // «Clau: valor» es desa com a dada de la fitxa; la resta, com a nota
   hideSugg(); sugg = [];
   const m = text.match(/^([^:\n]{1,30}):\s*(\S.*)$/s);
-  if (/^!\s*\S/.test(text)) { addEntry(n, { text: text.replace(/^!\s*/, ''), todo: true }, false); toast('Afegit als pendents'); }
+  if (tagsInText(text).length && !text.replace(TAG_RE, '$1').trim()) {
+    const add = addTags(n, tagsInText(text));
+    toast(add.length ? `Etiqueta${add.length > 1 ? 'des' : ''} ${add.map(t => '#' + t).join(' ')}` : 'Ja tenia aquestes etiquetes');
+  } else if (/^!\s*\S/.test(text)) { addEntry(n, { text: text.replace(/^!\s*/, ''), todo: true }, false); toast('Afegit als pendents'); }
   else if (m) setField(n, m[1].trim().replace(/^\p{Ll}/u, c => c.toUpperCase()), m[2].trim());
   else addEntry(n, { text }, false);
   qt.value = ''; qt.focus();
@@ -849,6 +880,8 @@ function evHTML(e) {
   if (!n) return null;
   switch (e.type) {
     case 'create': return `<span class="evtag">${isP(n) ? 'Persona nova' : 'Lloc nou'}</span> ${N(n)}`;
+    case 'tag': return `${N(n)} ${K('etiqueta')} <button class="htag" data-act="tag-go" data-t="${esc(e.text)}">#${esc(e.text)}</button>`;
+    case 'untag': return `${N(n)} ${K('sense l\'etiqueta')} <s class="gone">#${esc(e.text)}</s>`;
     case 'todo-done': return `${N(n)} ${K('✓ fet:')} <s class="gone"><span class="evt">${esc(e.text)}</span></s>`;
     case 'merge': return `${N(n)} ${K('fusionada amb')} ${esc(e.text)}`;
     case 'note': {
@@ -881,6 +914,7 @@ function evHTML(e) {
   return null;
 }
 /* ---------- Pestanyes de l'inici: Diari (cronologia) · Fitxes (índex amb cercador) ---------- */
+let idxTag = '';
 let homeTab = lsGet('homeTab') || 'diari', idxQ = '', idxKind = 'all', idxSort = lsGet('idxSort') || 'az';
 // Coses per esbrinar d'una fitxa: dades sense valor i persones sense nom
 const unknownsOf = n => [...(n.name?.trim() ? [] : ['Nom']), ...n.fields.filter(f => f.k.trim() && !f.v.trim()).map(f => f.k.trim())];
@@ -925,13 +959,58 @@ function upcomingBirthdays(days = 30) {
   }
   return out.sort((a, b) => a.inDays - b.inDays);
 }
-// Pendents («pregunta-li…»): surten a dalt del diari fins que es marquen com a fets
+// Data d'un pendent dins el text: «avui», «demà», «dijous», «la setmana que ve», «el 15», «15/12», «15 de desembre»…
+const WDAYS = { diumenge: 0, dilluns: 1, dimarts: 2, dimecres: 3, dijous: 4, divendres: 5, dissabte: 6,
+  domingo: 0, lunes: 1, martes: 2, miercoles: 3, jueves: 4, viernes: 5, sabado: 6 };
+function parseDue(text, from = now()) {
+  const t = norm(text), d0 = new Date(from); d0.setHours(12, 0, 0, 0);
+  const add = n => { const d = new Date(d0); d.setDate(d.getDate() + n); return d.getTime(); };
+  if (/\b(dema passat|passat dema|pasado manana)\b/.test(t)) return add(2);
+  if (/\b(dema|manana)\b/.test(t)) return add(1);
+  if (/\b(avui|hoy|aquesta tarda|aquest vespre|aquesta nit|esta tarde)\b/.test(t)) return add(0);
+  if (/\b(setmana que ve|setmana vinent|proxima setmana|semana que viene|proxima semana)\b/.test(t)) return add(7);
+  let m = t.match(/\b(dilluns|dimarts|dimecres|dijous|divendres|dissabte|diumenge|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/);
+  if (m) return add((WDAYS[m[1]] - d0.getDay() + 7) % 7 || 7);
+  if (/\b(mes que ve|mes vinent|proxim mes|mes que viene|proximo mes)\b/.test(t)) { const d = new Date(d0); d.setMonth(d.getMonth() + 1, 1); return d.getTime(); }
+  const next = (dd, mm) => {
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+    let d = new Date(d0.getFullYear(), mm - 1, dd, 12);
+    if (d.getTime() < add(-1)) d = new Date(d0.getFullYear() + 1, mm - 1, dd, 12);
+    return d.getTime();
+  };
+  m = t.match(/\b(\d{1,2})\s*\/\s*(\d{1,2})\b/); if (m) return next(+m[1], +m[2]);
+  m = t.match(/\b(\d{1,2})\s+(?:de\s+|d')?([a-z]{3})[a-z]*\b/); if (m && MONTHS[m[2]]) return next(+m[1], MONTHS[m[2]]);
+  m = t.match(/\b(?:el dia|dia|el)\s+(\d{1,2})\b(?!\s*(?:h|hores|minuts|anys|euros|%|persones))/);
+  if (m && +m[1] >= 1 && +m[1] <= 31) {
+    let d = new Date(d0.getFullYear(), d0.getMonth(), +m[1], 12);
+    if (d.getTime() < add(0)) d = new Date(d0.getFullYear(), d0.getMonth() + 1, +m[1], 12);
+    return d.getTime();
+  }
+  return null;
+}
+const dayStart = (t = now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+function dueLabel(t) {
+  const days = Math.round((dayStart(t) - dayStart()) / 864e5);
+  if (days === 0) return 'avui';
+  if (days === 1) return 'demà';
+  if (days === -1) return 'ahir';
+  if (days < 0) return `fa ${-days} dies`;
+  const d = new Date(t);
+  if (days < 7) return d.toLocaleDateString('ca', { weekday: 'long' }) + ' ' + d.getDate();
+  return d.toLocaleDateString('ca', { day: 'numeric', month: 'short' }).replace(/ d(e |’|')/, ' ').replace(/ del? /, ' ');
+}
+const dueCls = t => { const d = Math.round((dayStart(t) - dayStart()) / 864e5); return d < 0 ? 'late' : d === 0 ? 'today' : d <= 2 ? 'soon' : ''; };
+const openTodos = () => [...S.entries.values()].filter(e => e.todo && !e.done && S.nodes.has(e.node))
+  .sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity) || a.date - b.date);
+// Pendents («pregunta-li…»): surten a dalt del diari fins que es marquen com a fets; els que tenen data, per ordre de data
 function todosHTML() {
-  const ts = [...S.entries.values()].filter(e => e.todo && !e.done && S.nodes.has(e.node)).sort((a, b) => a.date - b.date);
+  const ts = openTodos();
   if (!ts.length) return '';
-  return `<div class="todos"><b class="todoh">⏰ Pendents <span>${ts.length}</span></b>${ts.map(e => `<div class="todoi">
+  const urgent = ts.filter(e => e.due && dayStart(e.due) <= dayStart()).length;
+  return `<div class="todos${urgent ? ' urgent' : ''}"><b class="todoh">⏰ Pendents <span>${ts.length}${urgent ? ` · ${urgent} per avui` : ''}</span></b>${ts.map(e => `<div class="todoi">
     <button class="tchk" data-act="todo" data-e="${e.id}" aria-label="Marca com a feta"></button>
-    <span><a href="#/n/${e.node}" class="evn">${nameHTML(S.nodes.get(e.node))}</a> ${noteHTML(e)} <small class="muted">${esc(ago(e.date))}</small></span></div>`).join('')}</div>`;
+    <span><a href="#/n/${e.node}" class="evn">${nameHTML(S.nodes.get(e.node))}</a> ${noteHTML(e)}
+      ${e.due ? `<small class="due ${dueCls(e.due)}">${esc(dueLabel(e.due))}</small>` : `<small class="muted">${esc(ago(e.date))}</small>`}</span></div>`).join('')}</div>`;
 }
 function bdaysHTML() {
   const bs = upcomingBirthdays(); if (!bs.length) return '';
@@ -944,7 +1023,7 @@ function drawIndex(el) {
   el.classList.add('idx');
   if (!$('#ixq', el)) {
     el.innerHTML = `<div class="ixbar"><input id="ixq" type="search" placeholder="Busca a les fitxes, dades i notes…" autocomplete="off" aria-label="Busca a les fitxes">
-      <div class="ixk" id="ixk"></div></div><div id="ixl"></div>`;
+      <div class="ixk" id="ixk"></div><div class="ixk ixtags" id="ixt"></div></div><div id="ixl"></div>`;
     const q = $('#ixq', el); q.value = idxQ;
     q.oninput = () => { idxQ = q.value; drawIndexList(); };
   }
@@ -958,13 +1037,17 @@ function drawIndexList() {
     .map(([k, t, c]) => `<button class="chip${idxKind === k ? ' on' : ''}" data-act="ixk" data-k="${k}">${t} ${c}</button>`).join('')
     + `<select class="ixs" id="ixs" aria-label="Ordena">${[['az', 'A–Z'], ['new', 'Novetats'], ['old', 'Fa temps que no en sé res'], ['big', 'Més relacions']]
       .map(([k, t]) => `<option value="${k}"${idxSort === k ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  const tags = allTags();
+  if (idxTag && !tags.some(x => norm(x.t) === norm(idxTag))) idxTag = '';
+  $('#ixt').innerHTML = tags.map(x => `<button class="chip tagc${norm(idxTag) === norm(x.t) ? ' on' : ''}" data-act="ixt" data-t="${esc(x.t)}">#${esc(x.t)} ${x.count}</button>`).join('');
   $('#ixs').onchange = e => { idxSort = e.target.value; lsSet('idxSort', idxSort); drawIndexList(); };
   const toks = norm(idxQ).split(/\s+/).filter(Boolean);
   const rows = [];
   for (const n of S.nodes.values()) {
     if (idxKind === 'p' && !isP(n) || idxKind === 'g' && isP(n) || idxKind === 'q' && !unknownsOf(n).length) continue;
+    if (idxTag && !tagsOf(n).some(t => norm(t) === norm(idxTag))) continue;
     if (!toks.length) { rows.push({ n, sc: 0 }); continue; }
-    const name = norm(nameOf(n) + ' ' + (n.alias || ''));
+    const name = norm(nameOf(n) + ' ' + (n.alias || '') + ' ' + tagsOf(n).map(t => '#' + t).join(' '));
     const parts = [...n.fields.map(f => ({ t: `${f.k}: ${f.v}` })), ...entriesOf(n.id).map(e => ({ t: e.text || '' })), ...mentionsOf(n.id).map(e => ({ t: e.text || '' })),
       ...linksOf(n.id).filter(x => x.link.label).map(x => ({ t: `${nameOf(x.other)} (${x.link.label})` }))];
     const hay = name + ' ' + parts.map(p => norm(p.t)).join(' ');
@@ -1084,7 +1167,7 @@ function notesSec(n) {
       const other = e.node !== n.id && S.nodes.get(e.node);
       return `<article class="entry${e.todo ? ' todo' : ''}${e.done ? ' done' : ''}${other ? ' ment-in' : ''}"><div class="row">
         ${e.todo ? `<button class="tchk" data-act="todo" data-e="${e.id}" aria-label="${e.done ? 'Torna-la a pendent' : 'Marca com a feta'}">${e.done ? '✓' : ''}</button>` : ''}
-        <time>${e.todo && !e.done ? 'Pendent · ' : ''}${DF.format(e.date)}</time><div class="sp"></div>
+        <time>${e.todo && !e.done ? `Pendent${e.due ? ` <b class="due ${dueCls(e.due)}">per ${esc(dueLabel(e.due))}</b>` : ''} · ` : ''}${DF.format(e.date)}</time><div class="sp"></div>
         ${other ? `<small class="muted">a la fitxa de <a href="#/n/${other.id}">${nameHTML(other)}</a></small>` : `
         <button class="icon-btn sm" data-act="e-edit" data-e="${e.id}" aria-label="Edita">✎</button>
         <button class="icon-btn sm" data-act="e-del" data-e="${e.id}" aria-label="Esborra">✕</button>`}</div>
@@ -1104,6 +1187,7 @@ function histSec(n) {
 // La fitxa en text pla, per enviar-la o enganxar-la a una altra banda
 function nodeText(n) {
   const L = [nameOf(n) + (n.name && n.alias ? ` (${n.alias})` : '')];
+  if (tagsOf(n).length) L.push(tagsOf(n).map(t => '#' + t).join(' '));
   const fs = n.fields.filter(f => f.k.trim() && f.v.trim());
   if (fs.length) L.push('', ...fs.map(f => `${f.k}: ${f.v}`));
   const ls = linksOf(n.id);
@@ -1111,6 +1195,41 @@ function nodeText(n) {
   const es = entriesOf(n.id).filter(e => e.text);
   if (es.length) L.push('', 'Notes:', ...es.map(e => `- ${new Date(e.date).toLocaleDateString('ca')}: ${e.text}`));
   return L.join('\n');
+}
+// «Prepara'm»: tot el que cal recordar abans de veure algú (o d'anar a un lloc), en una sola pantalla
+function prepDialog(n) {
+  resetDlg('prep');
+  const P = isP(n), ls = linksOf(n.id);
+  const places = ls.filter(x => !isP(x.other)), people = ls.filter(x => isP(x.other));
+  const fs = n.fields.filter(f => f.k.trim() && f.v.trim());
+  const todos = [...entriesOf(n.id), ...mentionsOf(n.id)].filter(e => e.todo && !e.done).sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity));
+  const notes = [...entriesOf(n.id), ...mentionsOf(n.id)].filter(e => !e.todo && e.text).sort((a, b) => b.date - a.date).slice(0, 4);
+  const bday = upcomingBirthdays(45).find(b => b.n.id === n.id);
+  // gent que comparteix lloc amb aquesta persona (companys), sense repetir les relacions directes
+  const direct = new Set(people.map(x => x.other.id));
+  const mates = P ? places.map(({ other: g }) => ({ g, ps: linksOf(g.id).map(x => x.other).filter(o => isP(o) && o.id !== n.id && !direct.has(o.id)) })).filter(x => x.ps.length) : [];
+  const last = newsMap().get(n.id);
+  const link = o => `<a href="#/n/${o.id}" class="evn" data-close>${nameHTML(o)}</a>`;
+  const sec = (t, body) => body ? `<section><h4>${t}</h4>${body}</section>` : '';
+  dlg.innerHTML = `<div class="prepw"><div class="prephd">${avatar(n, 'lg')}<div><h3>${nameHTML(n)}</h3>
+      ${n.name && n.alias ? `<p class="muted">${esc(n.alias)}</p>` : ''}${tagsInline(n)}
+      <p class="muted">${last ? `En vas saber alguna cosa ${esc(ago(last))}` : ''}</p></div>
+      <button class="icon-btn sm" data-close aria-label="Tanca">✕</button></div>
+    ${bday ? `<p class="prepb">🎂 Aniversari ${bday.inDays === 0 ? '<b>avui!</b>' : bday.inDays === 1 ? 'demà' : `d'aquí ${bday.inDays} dies`}</p>` : ''}
+    ${sec('⏰ Pendents', todos.map(e => `<p>${noteHTML(e)}${e.due ? ` <small class="due ${dueCls(e.due)}">${esc(dueLabel(e.due))}</small>` : ''}${e.node !== n.id ? ` <small class="muted">(a ${esc(nameOf(S.nodes.get(e.node)))})</small>` : ''}</p>`).join(''))}
+    ${sec('Dades', fs.length ? `<dl>${fs.map(f => `<dt>${esc(f.k)}</dt><dd>${esc(f.v)}</dd>`).join('')}</dl>` : '')}
+    ${sec(P ? 'On és' : 'Relacionat amb', places.map(({ link: l, other }) => `<p>${link(other)}${l.label ? ` <small class="muted">${esc(l.label)}</small>` : ''}</p>`).join(''))}
+    ${sec(P ? 'La seva gent' : 'Persones', people.slice(0, 20).map(({ link: l, other }) => `<span class="prepp">${link(other)}${l.label ? ` <small class="muted">${esc(l.label)}</small>` : ''}</span>`).join(''))}
+    ${sec('Gent en comú', mates.map(({ g, ps }) => `<p><small class="muted">També a ${esc(nameOf(g))}:</small> ${ps.slice(0, 12).map(link).join(', ')}${ps.length > 12 ? '…' : ''}</p>`).join(''))}
+    ${sec('Últimes notes', notes.map(e => `<p><small class="muted">${esc(dayLabel(e.date))}${e.node !== n.id ? ` · a ${esc(nameOf(S.nodes.get(e.node)))}` : ''}</small> ${noteHTML(e)}</p>`).join(''))}
+    ${!fs.length && !notes.length && !todos.length && !ls.length ? '<p class="muted">Encara no en saps res. Toca «Obre la fitxa» per començar.</p>' : ''}
+    <div class="actions"><button class="btn ghost" data-k="copy">⧉ Copia</button><div class="sp"></div><a class="btn primary" href="#/n/${n.id}" data-close>Obre la fitxa</a></div></div>`;
+  hydrate(dlg);
+  dlg.onclick = e => {
+    if (e.target === dlg || e.target.closest('[data-close]')) return dlg.close();
+    if (e.target.closest('[data-k="copy"]')) shareNode(n);
+  };
+  dlg.showModal();
 }
 async function shareNode(n) {
   const text = nodeText(n);
@@ -1148,6 +1267,8 @@ function renderNode(id) {
       <button class="avwrap" data-act="photo" aria-label="Foto">${avatar(n, 'xl')}<span class="cam">📷</span></button>
       <input class="h-name" data-f="name" value="${esc(n.name)}" placeholder="${P ? 'Nom (encara no el sé)' : 'Nom del lloc o grup'}" autocomplete="off">
       <input class="h-alias" data-f="alias" value="${esc(n.alias)}" placeholder="${P ? 'Com el/la reconec: «el de la gorra vermella»' : 'Descripció, on és…'}" autocomplete="off">
+      <div class="tags">${tagsOf(n).map(t => `<span class="tag"><button data-act="tag-go" data-t="${esc(t)}">#${esc(t)}</button><button data-act="tag-rm" data-t="${esc(t)}" aria-label="Treu l'etiqueta">✕</button></span>`).join('')}
+        <button class="chip" data-act="tag-add">＋ Etiqueta</button></div>
     </section>`;
 
   const groupsSec = `<section><h3>${P ? 'Llocs i grups' : 'Llocs i grups relacionats'}</h3>
@@ -1165,6 +1286,7 @@ function renderNode(id) {
 
   app.innerHTML = `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Enrere">${ICON.back}</button>
       <h2 class="grow ell" id="ttl">${esc(nameOf(n))}</h2>
+      <button class="icon-btn" data-act="prep" title="Prepara'm: el resum per quan la vegis" aria-label="Prepara'm">${ICON.prep}</button>
       <a class="icon-btn" href="#/mapa/${n.id}" title="Veure al mapa" aria-label="Veure al mapa">${ICON.graph}</a>
       <button class="icon-btn" data-act="node-menu" aria-label="Opcions">${ICON.more}</button></header>
     <main class="node">${hero}${body}${histSec(n)}</main>`;
@@ -1198,6 +1320,23 @@ document.addEventListener('click', async e => {
     case 'more': diaryLimit += 100; drawDiary(); break;
     case 'tab': homeTab = t.dataset.tab; lsSet('homeTab', homeTab); $('#diary').innerHTML = ''; drawDiary(); break;
     case 'ixk': idxKind = t.dataset.k; drawIndexList(); break;
+    case 'ixt': idxTag = idxTag === t.dataset.t ? '' : t.dataset.t; drawIndexList(); break;
+    case 'tag-go': {
+      if (dlg.open) dlg.close();
+      homeTab = 'fitxes'; lsSet('homeTab', homeTab); idxTag = t.dataset.t; idxQ = ''; idxKind = 'all';
+      if (onDiaryHome()) { $('#diary').innerHTML = ''; drawDiary(); } else location.hash = diaryHash();
+      break;
+    }
+    case 'tag-rm': removeTag(n, t.dataset.t); renderNode(n.id); break;
+    case 'tag-add': {
+      const have = new Set(tagsOf(n).map(norm));
+      const known = allTags().filter(x => !have.has(norm(x.t))).slice(0, 12);
+      let k = known.length ? await sheet('Etiqueta', [...known.map(x => ({ k: x.t, label: `#${x.t} · ${x.count}` })), { k: '__new', label: '＋ Etiqueta nova…' }]) : '__new';
+      if (!k) return;
+      if (k === '__new') { const r = await form('Etiqueta nova', [{ name: 't', label: 'Etiqueta', placeholder: 'candidat, futbol, veí…' }], 'Afegeix'); if (!r?.t.trim()) return; k = r.t; }
+      addTags(n, k.split(/[,\s]+/)); renderNode(n.id);
+      break;
+    }
     case 'quick-person': {
       const p = createNode('person');
       addLink(p.id, n.id);
@@ -1248,6 +1387,7 @@ document.addEventListener('click', async e => {
       addEntry(n, { text });
       break;
     }
+    case 'prep': return n && prepDialog(n);
     case 'mic': return dictate($('#' + t.dataset.for), t);
     case 'note-todo': {
       const ta = $('#note'), text = ta.value.trim();
@@ -1276,10 +1416,12 @@ document.addEventListener('click', async e => {
     }
     case 'e-edit': {
       const en = S.entries.get(t.dataset.e);
-      const r = await form('Edita la nota', [
+      const r = await form(en.todo ? 'Edita el pendent' : 'Edita la nota', [
         { name: 'text', label: 'Text', type: 'textarea', value: en.text },
-        { name: 'date', label: 'Data', type: 'date', value: toDateInput(en.date) }]);
+        ...(en.todo ? [{ name: 'due', label: 'Per quan (opcional)', type: 'date', value: en.due ? toDateInput(en.due) : '' }] : []),
+        { name: 'date', label: en.todo ? 'Apuntat el' : 'Data', type: 'date', value: toDateInput(en.date) }]);
       if (!r) return;
+      if (en.todo) { if (r.due) en.due = new Date(r.due + 'T12:00').getTime(); else delete en.due; }
       const oldText = en.text, oldDate = en.date;
       en.text = r.text.trim();
       const ment = findMentions(en.text, n.id); if (ment.length) en.ment = ment; else delete en.ment;
@@ -1327,9 +1469,11 @@ document.addEventListener('click', async e => {
 
 function addEntry(n, { text = '', photo = null, todo = false }, rerender = true) {
   const ment = findMentions(text, n.id);
-  const en = { id: uid(), node: n.id, text, photo, date: now(), ...(ment.length ? { ment } : {}), ...(todo ? { todo: true, done: null } : {}) };
+  const due = todo ? parseDue(text) : null;
+  const en = { id: uid(), node: n.id, text, photo, date: now(), ...(ment.length ? { ment } : {}), ...(todo ? { todo: true, done: null, ...(due ? { due } : {}) } : {}) };
   S.entries.set(en.id, en); put('entries', en); saveNode(n);
   logAct({ type: 'note', node: n.id, text, photo, entry: en.id, ...(todo ? { todo: true } : {}) });
+  addTags(n, tagsInText(text));
   if (rerender) renderNode(n.id);
 }
 function setField(n, k, v) {
