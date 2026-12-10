@@ -261,7 +261,7 @@ export async function flush() {
     for (const key of keys.filter(k => k.startsWith('diaries|'))) {
       const id = key.split('|')[1], v = await api.getOne('diaries', id);
       if (v && v.owner !== user.uid) { api.dequeue(key, q[key].m); continue; } // no és meu: no el toco
-      const data = v ? encodeDiary(v) : { owner: user.uid, ts: Date.now(), sts: serverTimestamp(), deleted: true };
+      const data = v ? encodeDiary(v) : { owner: user.uid, name: api.deletedName?.(id) || null, ts: Date.now(), sts: serverTimestamp(), deleted: true };
       dWrites.push(send(key, doc(db, 'diaries', id), data, q[key].m, true));
     }
     await Promise.all(dWrites);
@@ -278,4 +278,35 @@ export async function flush() {
     }
   } finally { flushing = false; notify(); }
 }
+/* ---------- diaris eliminats ----------
+   En eliminar un diari només es marca el document del diari; el contingut queda al núvol i es pot recuperar. */
+export async function deletedDiaries() {
+  if (!user) return [];
+  const snap = await getDocs(query(collection(db, 'diaries'), where('owner', '==', user.uid)));
+  const out = [];
+  for (const d of snap.docs) {
+    const r = d.data();
+    if (!r.deleted || api.S.diaries.has(d.id)) continue;
+    const ns = await getDocs(sub(d.id, 'nodes'));
+    const names = []; let count = 0;
+    ns.forEach(x => {
+      const v = x.data(); if (v.deleted) return;
+      count++;
+      try { const j = JSON.parse(v.json); if (names.length < 5 && j.name) names.push(j.name); } catch {}
+    });
+    if (count) out.push({ id: d.id, ts: r.ts, name: r.name || '', count, names });
+  }
+  return out.sort((a, b) => b.ts - a.ts);
+}
+export async function restoreDiary(id, name, color) {
+  stopDiary(id);
+  delete since[id]; saveSince(since); // que el torni a ajuntar sencer
+  const v = { id, name, color, owner: user.uid, ownerEmail: email, public: false, editors: [], readers: [], created: Date.now() };
+  await api.rawPut('diaries', v); api.S.diaries.set(id, v);
+  api.enqueue('diaries', id, id);
+  await flush();
+  await startDiary(id);
+  api.changed(id);
+}
+
 export const pending = () => Object.keys(api?.queue() || {}).length;
