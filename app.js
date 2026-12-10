@@ -22,6 +22,7 @@ const ICON = {
   more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>',
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
   fit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
 };
 
@@ -704,7 +705,7 @@ let curId = null;
 function renderNode(id) {
   const n = S.nodes.get(id);
   if (!n) { location.replace('#/'); return; }
-  curId = id;
+  curId = id; lsSet('lastNode', id);
   const P = isP(n);
   const ls = linksOf(id);
   const groups = ls.filter(x => !isP(x.other)), people = ls.filter(x => isP(x.other));
@@ -737,6 +738,7 @@ function renderNode(id) {
 
   app.innerHTML = `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Enrere">${ICON.back}</button>
       <h2 class="grow ell" id="ttl">${esc(nameOf(n))}</h2>
+      <a class="icon-btn" href="#/mapa/${n.id}" title="Veure al mapa" aria-label="Veure al mapa">${ICON.graph}</a>
       <button class="icon-btn" data-act="node-menu" aria-label="Opcions">${ICON.more}</button></header>
     <main class="node">${hero}${body}</main>`;
   hydrate(app);
@@ -1014,34 +1016,58 @@ async function mainMenu() {
 const pos = new Map();
 let graphStop = null;
 
-function renderGraph() {
+/* Mapa per exploració: comença buit; tries un node i surt amb les seves relacions directes.
+   Doble toc a un node → hi afegeix les seves relacions. Un toc → el selecciona (i pots obrir-ne la fitxa).
+   L'estat es manté mentre l'app és oberta, per tornar-hi després de mirar una fitxa. */
+const G = { shown: new Set(), open: new Set(), sel: null };
+const neighbors = id => linksOf(id).map(x => x.other.id);
+function graphStart(id) {
+  G.shown = new Set([id, ...neighbors(id)]); G.open = new Set([id]); G.sel = id;
+}
+function graphExpand(id) {
+  G.open.add(id); for (const o of neighbors(id)) G.shown.add(o);
+}
+
+function renderGraph(startId) {
   curId = null;
+  for (const id of [...G.shown]) if (!S.nodes.has(id)) { G.shown.delete(id); G.open.delete(id); }
+  if (startId && S.nodes.has(startId)) { graphStart(startId); history.replaceState(null, '', '#/mapa'); lastRoute = '/mapa'; }
   app.innerHTML = `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Enrere">${ICON.back}</button>
       <h2 class="grow">Mapa</h2>
+      <button class="icon-btn" data-g="search" aria-label="Busca">${ICON.search}</button>
       <button class="icon-btn" data-g="out" aria-label="Allunya">−</button>
       <button class="icon-btn" data-g="in" aria-label="Apropa">＋</button>
       <button class="icon-btn" data-g="fit" aria-label="Encaixa">${ICON.fit}</button></header>
     <canvas id="cv"></canvas>
-    ${S.nodes.size ? '' : '<p class="empty graph-empty">Encara no hi ha ningú al mapa.</p>'}`;
-  const cv = $('#cv'), ctx = cv.getContext('2d'), bar = $('.bar');
+    <div class="gsearch" id="gs" hidden><input id="gq" type="search" placeholder="Busca una persona o un lloc…" autocomplete="off"><div id="gl"></div></div>
+    <div class="gsel" id="gsel" hidden></div>`;
+  const cv = $('#cv'), ctx = cv.getContext('2d'), bar = $('.bar'), gs = $('#gs'), gq = $('#gq'), gl = $('#gl'), gsel = $('#gsel');
   const cs = getComputedStyle(document.documentElement);
   const C = Object.fromEntries(['fg', 'muted', 'line', 'acc', 'acc-soft', 'card', 'bg'].map(k => [k, cs.getPropertyValue('--' + k).trim()]));
-  const dark = isDark();
 
-  const N = [...S.nodes.values()].map(n => {
-    const p = pos.get(n.id);
-    return { n, x: p?.x ?? (Math.random() - .5) * 400, y: p?.y ?? (Math.random() - .5) * 400, vx: 0, vy: 0, r: isP(n) ? 20 : 26, img: null, fixed: false, label: nameOf(n) };
-  });
-  const idx = new Map(N.map(o => [o.n.id, o]));
-  const E = [...S.links.values()].map(l => ({ a: idx.get(l.a), b: idx.get(l.b), label: l.label })).filter(e => e.a && e.b);
-  for (const o of N) if (!pos.has(o.n.id)) {
-    const e = E.find(e => (e.a === o && pos.has(e.b.n.id)) || (e.b === o && pos.has(e.a.n.id)));
-    if (e) { const m = e.a === o ? e.b : e.a; o.x = m.x + (Math.random() - .5) * 80; o.y = m.y + (Math.random() - .5) * 80; }
+  const objs = new Map(); // id → objecte de simulació (es reutilitza en afegir nodes)
+  let N = [], E = [];
+  function obj(n, near) {
+    let o = objs.get(n.id);
+    if (o) return o;
+    const p = pos.get(n.id), ang = Math.random() * Math.PI * 2, rr = 90 + Math.random() * 40;
+    o = { n, x: p?.x ?? (near ? near.x + Math.cos(ang) * rr : 0), y: p?.y ?? (near ? near.y + Math.sin(ang) * rr : 0),
+      vx: 0, vy: 0, r: isP(n) ? 20 : 26, img: null, fixed: false, label: nameOf(n) };
+    if (n.photo) blobURL(n.photo).then(u => { if (!u) return; const im = new Image(); im.onload = () => { o.img = im; draw(); }; im.src = u; });
+    objs.set(n.id, o);
+    return o;
   }
-  N.forEach(o => { if (o.n.photo) blobURL(o.n.photo).then(u => { if (!u) return; const im = new Image(); im.onload = () => { o.img = im; draw(); }; im.src = u; }); });
+  function rebuild(near) {
+    // els nodes nous apareixen al voltant del que s'ha expandit (sense posició guardada: no sortirien d'on eren)
+    for (const id of G.shown) if (near && !objs.has(id)) pos.delete(id);
+    N = [...G.shown].map(id => obj(S.nodes.get(id), near));
+    const idx = new Map(N.map(o => [o.n.id, o]));
+    E = [...S.links.values()].map(l => ({ a: idx.get(l.a), b: idx.get(l.b), label: l.label })).filter(e => e.a && e.b);
+    for (const o of N) o.hidden = neighbors(o.n.id).filter(id => !G.shown.has(id)).length;
+  }
 
+  let W = 0, H = 0, dpr = 1, raf = 0, dead = false, alpha = 1, drag = null, pinch = null, moved = false, lastTap = null;
   const view = { x: 0, y: 0, k: 1 };
-  let W = 0, H = 0, dpr = 1, raf = 0, dead = false, alpha = 1, drag = null, pinch = null, moved = false;
   const ptrs = new Map();
 
   function tick() {
@@ -1052,19 +1078,19 @@ function renderGraph() {
         let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
         if (d2 > 360000) continue;
         if (d2 < 1) { dx = Math.random() - .5; dy = Math.random() - .5; d2 = 1; }
-        const d = Math.sqrt(d2), f = 2600 / d2 * alpha;
+        const d = Math.sqrt(d2), f = 4200 / d2 * alpha;
         dx /= d; dy /= d;
         a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
       }
     }
     for (const e of E) {
       const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.hypot(dx, dy) || 1;
-      const target = isP(e.a.n) && isP(e.b.n) ? 90 : 120;
+      const target = isP(e.a.n) && isP(e.b.n) ? 110 : 140;
       const f = (d - target) * 0.05 * alpha, ux = dx / d, uy = dy / d;
       e.a.vx += ux * f; e.a.vy += uy * f; e.b.vx -= ux * f; e.b.vy -= uy * f;
     }
     for (const o of N) {
-      o.vx -= o.x * 0.006 * alpha; o.vy -= o.y * 0.006 * alpha;
+      o.vx -= o.x * 0.003 * alpha; o.vy -= o.y * 0.003 * alpha;
       if (o.fixed) { o.vx = o.vy = 0; continue; }
       o.vx *= 0.55; o.vy *= 0.55; o.x += o.vx; o.y += o.vy;
     }
@@ -1079,51 +1105,60 @@ function renderGraph() {
   }
   function kick(a = 0.3) { alpha = Math.max(alpha, a); if (!raf && !dead) raf = requestAnimationFrame(loop); }
 
-  function shape(o) {
+  function shape(o, grow = 0) {
     ctx.beginPath();
-    if (isP(o.n)) ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
-    else if (ctx.roundRect) ctx.roundRect(o.x - o.r, o.y - o.r, o.r * 2, o.r * 2, 10);
-    else ctx.rect(o.x - o.r, o.y - o.r, o.r * 2, o.r * 2);
+    const r = o.r + grow;
+    if (isP(o.n)) ctx.arc(o.x, o.y, r, 0, Math.PI * 2);
+    else if (ctx.roundRect) ctx.roundRect(o.x - r, o.y - r, r * 2, r * 2, 6);
+    else ctx.rect(o.x - r, o.y - r, r * 2, r * 2);
   }
   function draw() {
     if (!W) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
     ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.x, dpr * view.y);
-    ctx.lineWidth = 1.5; ctx.strokeStyle = C.line;
-    ctx.beginPath();
-    for (const e of E) { ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(e.b.x, e.b.y); }
-    ctx.stroke();
+    const sel = G.sel && objs.get(G.sel);
+    for (const e of E) {
+      const hl = sel && (e.a === sel || e.b === sel);
+      ctx.lineWidth = hl ? 2 : 1.2; ctx.strokeStyle = hl ? C.acc : C.line;
+      ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(e.b.x, e.b.y); ctx.stroke();
+    }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     if (view.k > 0.55) {
       ctx.font = '10px "Share Tech Mono", ui-monospace, monospace'; ctx.fillStyle = C.muted;
       for (const e of E) if (e.label) ctx.fillText(e.label.slice(0, 22), (e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2 - 6);
     }
     for (const o of N) {
-      ctx.save(); shape(o);
-      if (isP(o.n)) ctx.fillStyle = C['acc-soft'];
-      else ctx.fillStyle = C['acc-soft'];
-      ctx.fill();
+      ctx.save(); shape(o); ctx.fillStyle = C['acc-soft']; ctx.fill();
       if (o.img) {
         ctx.clip();
         // persones: omplen el cercle; llocs: foto sencera dins el quadrat
         const s = (isP(o.n) ? Math.max : Math.min)(o.r * 2 / o.img.width, o.r * 2 / o.img.height);
         ctx.drawImage(o.img, o.x - o.img.width * s / 2, o.y - o.img.height * s / 2, o.img.width * s, o.img.height * s);
       } else if (isP(o.n)) {
-        const h = hue(o.n.id), t = o.n.name?.trim();
-        ctx.fillStyle = C.fg;
-        ctx.font = '400 14px "Share Tech Mono", ui-monospace, monospace';
+        const t = o.n.name?.trim();
+        ctx.fillStyle = C.fg; ctx.font = '400 14px "Share Tech Mono", ui-monospace, monospace';
         ctx.fillText(t ? t.split(/\s+/).map(w => [...w][0]).slice(0, 2).join('').toUpperCase() : '?', o.x, o.y + 1);
       } else {
-        ctx.font = '24px system-ui, sans-serif';
+        ctx.font = '22px system-ui, sans-serif'; ctx.fillStyle = C.fg;
         ctx.fillText(o.n.emoji || '📍', o.x, o.y + 2);
       }
       ctx.restore();
-      if (!isP(o.n)) { shape(o); ctx.strokeStyle = C.acc; ctx.lineWidth = 2; ctx.stroke(); }
+      // vora: plena si ja està expandit, discontínua si encara té relacions per mostrar
+      shape(o); ctx.lineWidth = G.open.has(o.n.id) ? 2 : 1.2; ctx.strokeStyle = G.open.has(o.n.id) ? C.acc : C.muted;
+      ctx.setLineDash(o.hidden ? [4, 3] : []); ctx.stroke(); ctx.setLineDash([]);
+      if (o === sel) { shape(o, 5); ctx.lineWidth = 1.5; ctx.strokeStyle = C.acc; ctx.stroke(); }
+      if (o.hidden) {
+        const bx = o.x + o.r * .8, by = o.y - o.r * .8, t = '+' + o.hidden;
+        ctx.font = '11px "Share Tech Mono", ui-monospace, monospace';
+        const w = Math.max(18, ctx.measureText(t).width + 8);
+        ctx.fillStyle = C.acc; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx - w / 2, by - 8, w, 16, 3) : ctx.rect(bx - w / 2, by - 8, w, 16); ctx.fill();
+        ctx.fillStyle = C.bg; ctx.fillText(t, bx, by + 1);
+      }
       if (view.k > 0.35) {
         ctx.font = '12px "Share Tech Mono", ui-monospace, monospace';
         const txt = o.label.length > 20 ? o.label.slice(0, 19) + '…' : o.label;
         ctx.lineWidth = 3; ctx.strokeStyle = C.bg; ctx.strokeText(txt, o.x, o.y + o.r + 12);
-        ctx.fillStyle = C.fg; ctx.fillText(txt, o.x, o.y + o.r + 12);
+        ctx.fillStyle = o === sel ? C.acc : C.fg; ctx.fillText(txt, o.x, o.y + o.r + 12);
       }
     }
   }
@@ -1131,17 +1166,17 @@ function renderGraph() {
     dpr = devicePixelRatio || 1;
     const top = bar.getBoundingClientRect().bottom;
     W = innerWidth; H = innerHeight - top;
-    cv.style.top = top + 'px'; cv.style.height = H + 'px';
+    cv.style.top = top + 'px'; cv.style.height = H + 'px'; gs.style.top = top + 'px';
     cv.width = W * dpr; cv.height = H * dpr;
     draw();
   }
   function fit() {
     if (!N.length) { view.x = W / 2; view.y = H / 2; return draw(); }
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const o of N) { x0 = Math.min(x0, o.x - o.r); y0 = Math.min(y0, o.y - o.r); x1 = Math.max(x1, o.x + o.r); y1 = Math.max(y1, o.y + o.r + 18); }
-    const pad = 30;
-    view.k = Math.min((W - pad * 2) / (x1 - x0), (H - pad * 2) / (y1 - y0), 1.6);
-    view.x = W / 2 - (x0 + x1) / 2 * view.k; view.y = H / 2 - (y0 + y1) / 2 * view.k;
+    for (const o of N) { x0 = Math.min(x0, o.x - o.r); y0 = Math.min(y0, o.y - o.r - 10); x1 = Math.max(x1, o.x + o.r + 10); y1 = Math.max(y1, o.y + o.r + 18); }
+    const pad = 40;
+    view.k = Math.min((W - pad * 2) / (x1 - x0), (H - pad * 2 - 70) / (y1 - y0), 1.4);
+    view.x = W / 2 - (x0 + x1) / 2 * view.k; view.y = (H - 70) / 2 - (y0 + y1) / 2 * view.k;
     draw();
   }
   const toWorld = (sx, sy) => ({ x: (sx - view.x) / view.k, y: (sy - view.y) / view.k });
@@ -1151,10 +1186,80 @@ function renderGraph() {
     view.k = k; view.x = sx - w.x * k; view.y = sy - w.y * k; draw();
   }
   function hit(w) {
-    for (let i = N.length - 1; i >= 0; i--) { const o = N[i]; if (Math.hypot(o.x - w.x, o.y - w.y) < o.r + 6) return o; }
+    for (let i = N.length - 1; i >= 0; i--) { const o = N[i]; if (Math.hypot(o.x - w.x, o.y - w.y) < o.r + 8) return o; }
     return null;
   }
+  // Simula fins que s'estabilitza i encaixa la vista (l'animació després és suau)
+  function settle(steps = 300) { alpha = 1; for (let i = 0; i < steps; i++) tick(); alpha = Math.min(alpha, 0.12); fit(); kick(alpha); }
 
+  /* --- barra inferior amb el node seleccionat --- */
+  function drawSel() {
+    const n = G.sel && S.nodes.get(G.sel);
+    if (!n || !G.shown.has(n.id)) { gsel.hidden = true; return; }
+    const o = objs.get(n.id), total = neighbors(n.id).length;
+    gsel.hidden = false;
+    gsel.innerHTML = `${avatar(n, 'sm')}<div class="grow"><b class="ell">${nameHTML(n)}</b>
+      <small class="muted">${total} ${total === 1 ? 'relació' : 'relacions'}${o?.hidden ? ` · ${o.hidden} per mostrar` : ''}</small></div>
+      ${o?.hidden ? `<button class="btn ghost" data-gs="expand">Expandeix</button>` : ''}
+      <a class="btn primary" href="#/n/${n.id}">Fitxa</a>`;
+    hydrate(gsel);
+  }
+  gsel.addEventListener('click', e => {
+    if (e.target.closest('[data-gs="expand"]')) expand(G.sel);
+    else if (e.target.closest('a')) savePos();
+  });
+  function expand(id) {
+    const o = objs.get(id); if (!o) return;
+    const before = G.shown.size;
+    graphExpand(id); rebuild(o);
+    if (G.shown.size === before) { toast('No té més relacions'); draw(); drawSel(); return; }
+    alpha = 1; o.fixed = true; for (let i = 0; i < 200; i++) tick(); o.fixed = false;
+    // si algun node queda fora de la pantalla, reencaixa la vista
+    const out = N.some(n => { const sx = n.x * view.k + view.x, sy = n.y * view.k + view.y; return sx < 20 || sx > W - 20 || sy < 20 || sy > H - 90; });
+    if (out) fit(); else draw();
+    alpha = Math.min(alpha, 0.1); kick(alpha); drawSel();
+  }
+  function select(id) { G.sel = id; draw(); drawSel(); }
+
+  /* --- buscador --- */
+  function openSearch(show = true) {
+    gs.hidden = !show;
+    if (show) { gq.value = ''; drawList(); setTimeout(() => gq.focus(), 50); }
+  }
+  function drawList() {
+    const q = norm(gq.value.trim());
+    let items;
+    if (q) {
+      items = [...S.nodes.values()].map(n => {
+        const nm = norm(n.name), al = norm(n.alias);
+        const sc = nm.startsWith(q) ? 3 : al.startsWith(q) ? 2 : (nm.includes(q) || al.includes(q)) ? 1 : 0;
+        return { n, sc };
+      }).filter(x => x.sc).sort((a, b) => b.sc - a.sc || nameOf(a.n).localeCompare(nameOf(b.n))).slice(0, 8).map(x => x.n);
+    } else {
+      const last = S.nodes.get(lsGet('lastNode'));
+      const rest = [...S.nodes.values()].filter(n => n !== last).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, last ? 5 : 6);
+      items = last ? [last, ...rest] : rest;
+    }
+    const lastId = !q && lsGet('lastNode');
+    gl.innerHTML = items.length ? items.map(n => {
+      const k = neighbors(n.id).length;
+      return `<button class="sitem" data-id="${n.id}">${avatar(n, 'sm')}<span><b>${nameHTML(n)}</b>
+        <small>${n.id === lastId ? 'Últim consultat · ' : ''}${k} ${k === 1 ? 'relació' : 'relacions'}</small></span></button>`;
+    }).join('') : `<p class="muted gnone">${S.nodes.size ? 'No hi ha cap coincidència.' : 'Encara no hi ha ningú. Afegeix gent des del diari.'}</p>`;
+    hydrate(gl);
+  }
+  gq.addEventListener('input', drawList);
+  gq.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { const b = $('.sitem', gl); if (b) b.click(); }
+    if (e.key === 'Escape' && G.shown.size) openSearch(false);
+  });
+  gl.addEventListener('click', e => {
+    const id = e.target.closest('[data-id]')?.dataset.id; if (!id) return;
+    graphStart(id); openSearch(false);
+    objs.clear(); pos.clear(); rebuild(); settle(); drawSel();
+  });
+
+  /* --- gestos --- */
   cv.addEventListener('pointerdown', e => {
     cv.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
@@ -1177,7 +1282,7 @@ function renderGraph() {
       return;
     }
     if (!drag) return;
-    if (Math.hypot(e.offsetX - drag.sx, e.offsetY - drag.sy) > 5) moved = true;
+    if (Math.hypot(e.offsetX - drag.sx, e.offsetY - drag.sy) > 6) moved = true;
     if (!moved) return;
     if (drag.node) { const w = toWorld(e.offsetX, e.offsetY); drag.node.x = w.x; drag.node.y = w.y; kick(0.25); }
     else { view.x = drag.vx + e.offsetX - drag.sx; view.y = drag.vy + e.offsetY - drag.sy; draw(); }
@@ -1185,27 +1290,32 @@ function renderGraph() {
   const up = e => {
     ptrs.delete(e.pointerId);
     if (ptrs.size < 2) pinch = null;
-    if (drag?.node) {
-      drag.node.fixed = false;
-      if (!moved && e.type === 'pointerup') { savePos(); location.hash = '#/n/' + drag.node.n.id; }
+    if (e.type === 'pointerup' && drag && !moved) {
+      const o = drag.node, t = performance.now();
+      if (o && lastTap && lastTap.id === o.n.id && t - lastTap.t < 350) { lastTap = null; expand(o.n.id); }
+      else { lastTap = o ? { id: o.n.id, t } : null; select(o ? o.n.id : null); }
     }
+    if (drag?.node) drag.node.fixed = false;
     drag = null;
   };
   cv.addEventListener('pointerup', up);
   cv.addEventListener('pointercancel', up);
+  cv.addEventListener('dblclick', e => e.preventDefault());
   cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.offsetX, e.offsetY, view.k * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
   bar.addEventListener('click', e => {
     const g = e.target.closest('[data-g]')?.dataset.g;
     if (g === 'in') zoomAt(W / 2, H / 2, view.k * 1.3);
     if (g === 'out') zoomAt(W / 2, H / 2, view.k / 1.3);
     if (g === 'fit') fit();
+    if (g === 'search') openSearch(gs.hidden);
   });
 
-  const fresh = N.some(o => !pos.has(o.n.id));
+  rebuild();
   size();
-  if (fresh) { for (let i = 0; i < 220; i++) tick(); alpha = Math.min(alpha, 0.15); }
-  else alpha = 0.05;
-  fit(); kick(alpha);
+  if (!G.shown.size) openSearch(true);
+  else if (N.some(o => !pos.has(o.n.id))) settle();
+  else { alpha = 0.05; fit(); kick(alpha); }
+  drawSel();
   addEventListener('resize', size);
   graphStop = () => { dead = true; cancelAnimationFrame(raf); savePos(); removeEventListener('resize', size); };
 }
@@ -1220,7 +1330,7 @@ function route() {
   const [, a, b] = h.split('/');
   if (lastRoute === '/' && h !== '/') homeScroll = scrollY;
   if (a === 'n' && b) { renderNode(b); if (h !== lastRoute) scrollTo(0, 0); }
-  else if (a === 'mapa') renderGraph();
+  else if (a === 'mapa') renderGraph(b);
   else { curId = null; renderHome(); scrollTo(0, lastRoute === '/' ? scrollY : homeScroll); }
   lastRoute = h;
 }
