@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1034,8 +1034,9 @@ async function themeMenu() {
 }
 
 async function mainMenu() {
+  if (window.FIREBASE_CONFIG) startCloud(); // es carrega mentre mires el menú: així la finestra de Google s'obre a l'instant
   const last = +lsGet('lastExport');
-  const note = `Les dades només es guarden en aquest dispositiu i navegador. Fes còpies de tant en tant per no perdre-les.
+  const note = `${syncOn() ? 'Tot es desa en aquest dispositiu i al teu núvol de Google.' : 'Les dades només es guarden en aquest dispositiu i navegador. Fes còpies de tant en tant per no perdre-les.'}
     <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
   const k = await sheet('Gossip', [
     { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
@@ -1457,7 +1458,7 @@ function renderGraph(startId) {
 /* ---------- Versions noves ---------- */
 async function aboutMenu() {
   const k = await sheet(`Gossip v${VERSION}`, [{ k: 'check', label: '↻ Busca actualitzacions' }],
-    `Fitxes de persones i llocs, i les seves relacions.<br>Les dades només es guarden en aquest dispositiu.<br><br>
+    `Fitxes de persones i llocs, i les seves relacions.<br>${syncOn() ? 'Les dades es desen en aquest dispositiu i al teu núvol.' : 'Les dades només es guarden en aquest dispositiu.'}<br><br>
      <small>Versió ${VERSION} · ${S.nodes.size} ${S.nodes.size === 1 ? 'fitxa' : 'fitxes'} · ${S.log.size} ${S.log.size === 1 ? 'entrada' : 'entrades'} al diari</small>`);
   if (k !== 'check') return;
   try { sessionStorage.removeItem('updTried'); } catch {}
@@ -1530,7 +1531,7 @@ addEventListener('hashchange', () => { inApp = true; route(); });
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   checkVersion();
-  if (syncOn()) startCloud();
+  if (syncOn() || lsGet('syncRedirect')) startCloud();
   // en tornar a l'app (des d'una altra app o pestanya) mira si hi ha versió nova
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 })();

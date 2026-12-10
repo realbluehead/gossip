@@ -34,7 +34,8 @@ export async function init(a) {
   } catch {
     db = initializeFirestore(app, {}); // navegadors sense IndexedDB persistent: només memòria
   }
-  getRedirectResult(auth).catch(e => { state.error = e.message; notify(); });
+  getRedirectResult(auth).catch(e => { state.error = e.message; notify(); })
+    .finally(() => localStorage.removeItem('syncRedirect'));
   await new Promise(res => {
     let first = true;
     onAuthStateChanged(auth, async u => {
@@ -49,7 +50,10 @@ export async function signIn() {
   p.setCustomParameters({ prompt: 'select_account' });
   try { await signInWithPopup(auth, p); }
   catch (e) {
-    if (/popup-blocked|operation-not-supported|popup-closed-by-browser/.test(e.code || '')) return signInWithRedirect(auth, p);
+    if (/popup-blocked|operation-not-supported|popup-closed-by-browser/.test(e.code || '')) {
+      localStorage.setItem('syncRedirect', '1'); // en tornar de Google, l'app ha de carregar aquest mòdul per recollir la sessió
+      return signInWithRedirect(auth, p);
+    }
     if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request') return;
     throw e;
   }
@@ -151,9 +155,16 @@ function listen(s, since) {
     }
     if (max > (since[s] || 0)) { since[s] = max; saveSince(since); }
     if (changed) api.changed();
-  }, e => { state.error = e.message; notify(); }));
+  }, e => {
+    state.error = e.message; notify();
+    setTimeout(() => { if (user) { state.error = null; listen(s, since); } }, 30000); // torna a escoltar
+  }));
 }
 
+// Si una pujada falla (sense permís momentani, xarxa…), es torna a provar al cap d'una estona
+const failed = new Set();
+let retryT = 0;
+function retrySoon() { clearTimeout(retryT); retryT = setTimeout(() => { failed.clear(); flush(); }, 20000); }
 export function flushSoon() { clearTimeout(flushT); flushT = setTimeout(flush, 400); }
 export async function flush() {
   if (!user) return;
@@ -167,12 +178,12 @@ export async function flush() {
       if (!warnedBig) { warnedBig = true; api.toast('Una foto és massa gran per al núvol; es queda només aquí'); }
       api.dequeue(key, q[key]); continue;
     }
-    inflight.add(key);
+    inflight.add(key); failed.delete(key);
     const mark = q[key];
     // amb la cache persistent, setDoc es resol quan el servidor ho confirma (sense connexió, quan torni)
     setDoc(ref(s, id), data)
-      .then(() => api.dequeue(key, mark))
-      .catch(e => { state.error = e.message; notify(); })
+      .then(() => { api.dequeue(key, mark); if (state.error && !failed.size) state.error = null; })
+      .catch(e => { failed.add(key); state.error = e.message; retrySoon(); })
       .finally(() => { inflight.delete(key); notify(); });
   }
   notify();
