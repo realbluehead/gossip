@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -402,9 +402,9 @@ function renderHome() {
     <header class="bar home">
       <div class="brow"><a class="icon-btn" href="#/" aria-label="Tots els diaris">${ICON.back}</a>
         <h1 class="dtitle grow" id="dtitle"></h1>
-        <span id="cdot" class="cdot" hidden></span>
         <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
+        ${cloudBtn()}
         ${window.FIREBASE_CONFIG && roleOf(S.diaries.get(curDiary)) === 'own' ? `<button class="icon-btn" data-act="share" title="Comparteix" aria-label="Comparteix">${ICON.share}</button>` : ''}
         <button class="icon-btn" data-act="dmenu" aria-label="Opcions del diari">${ICON.more}</button></div>
       ${readOnly() ? `<p class="roband">Només lectura · diari de ${esc(S.diaries.get(curDiary)?.ownerEmail || 'una altra persona')}</p>` : ''}
@@ -1093,7 +1093,6 @@ async function mainMenu() {
     <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
   const k = await sheet('Gossip', [
     { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
-    ...(window.FIREBASE_CONFIG ? [{ k: 'cloud', label: syncOn() ? `☁ Núvol: ${esc(cloud?.state.user?.email || 'connectant…')}` : '☁ Inicia sessió amb Google i desa al núvol' }] : []),
     { k: 'about', label: `ⓘ Quant a Gossip · v${VERSION}` },
     { k: 'reset', label: '⚠ Reset: esborra totes les dades', danger: true }], note);
   if (k === 'about') aboutMenu();
@@ -1167,12 +1166,25 @@ function onRemoteChange() {
   }, 400);
 }
 // Punt d'estat a la capçalera: verd = sincronitzat, parpelleja = pujant, vermell = error
+// Botó del compte a la capçalera: «G» per iniciar sessió; amb sessió, la inicial i un punt d'estat del núvol
+const GLOGO = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.5 12.3c0-.8-.1-1.5-.2-2.2H12v4.2h5.9a5 5 0 0 1-2.2 3.3v2.7h3.6c2.1-1.9 3.2-4.8 3.2-8z"/><path fill="#34A853" d="M12 23c3 0 5.5-1 7.3-2.7l-3.6-2.7c-1 .7-2.2 1.1-3.7 1.1-2.9 0-5.3-1.9-6.2-4.5H2.1v2.8A11 11 0 0 0 12 23z"/><path fill="#FBBC05" d="M5.8 14.2a6.6 6.6 0 0 1 0-4.3V7.1H2.1a11 11 0 0 0 0 9.9z"/><path fill="#EA4335" d="M12 5.4c1.6 0 3.1.6 4.2 1.6l3.2-3.2A11 11 0 0 0 2.1 7.1l3.7 2.8C6.7 7.3 9.1 5.4 12 5.4z"/></svg>';
+function cloudBtn() {
+  if (!window.FIREBASE_CONFIG) return '';
+  return `<button class="icon-btn cbtn" id="cbtn" data-act="cloud"></button>`;
+}
 function drawCloudDot() {
-  const el = $('#cdot'); if (!el) return;
+  const el = $('#cbtn'); if (!el) return;
   const st = cloud?.state, n = cloud?.pending() || 0;
-  el.hidden = !syncOn();
-  el.className = 'cdot' + (st?.error ? ' err' : n || !st?.ready ? ' busy' : '');
-  el.title = st?.error ? 'Error del núvol: ' + st.error : n ? `${n} canvis per pujar` : 'Tot desat al núvol';
+  if (!syncOn()) {
+    el.innerHTML = GLOGO; el.className = 'icon-btn cbtn out';
+    el.title = 'Inicia sessió amb Google'; el.setAttribute('aria-label', el.title);
+    return;
+  }
+  const who = st?.user?.name || st?.user?.email || myEmail || '?';
+  el.innerHTML = `<span class="cav">${esc(who.trim()[0].toUpperCase())}</span><i class="cdot${st?.error ? ' err' : n || !st?.ready ? ' busy' : ''}"></i>`;
+  el.className = 'icon-btn cbtn in';
+  el.title = (st?.error ? 'Error del núvol: ' + st.error : n ? `${n} canvis per pujar` : 'Tot desat al núvol') + (st?.user?.email ? ` · ${st.user.email}` : '');
+  el.setAttribute('aria-label', 'Compte: ' + el.title);
 }
 async function cloudMenu() {
   if (!syncOn()) {
@@ -1215,8 +1227,8 @@ async function renderDiaries() {
       <span class="bspine"></span><b>${esc(d.name)}</b><small class="bcount" data-d="${d.id}">&nbsp;</small>
       <small class="bmeta">${diaryBadge(d)}</small>${roleOf(d) !== 'own' && !lsGet('seen:' + d.id) ? '<i class="bnew">Nou</i>' : ''}</a>`;
   app.innerHTML = `<header class="bar home"><div class="brow"><h1>Gossip</h1><div class="sp"></div>
-        <span id="cdot" class="cdot" hidden></span>
         <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
+        ${cloudBtn()}
         <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></div></header>
     <main class="shelf">
       ${all.length ? '' : `<div class="empty"><b>Encara no tens cap diari</b>Crea'n un per començar a apuntar gent i llocs.

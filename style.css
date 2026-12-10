@@ -356,7 +356,12 @@ html { scrollbar-gutter: stable; }
 .foot button { font: 400 11px var(--f-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); padding: 6px 10px; }
 .foot button:hover { color: var(--acc); }
 /* estat del núvol */
-.cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 6px var(--acc); margin: 0 8px; flex: none; }
+.cbtn { position: relative; }
+.cbtn.out svg { width: 20px; height: 20px; }
+.cav { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--acc);
+  color: var(--acc); font: 400 13px var(--f-mono); line-height: 1; }
+.cdot { position: absolute; right: 5px; bottom: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--acc);
+  box-shadow: 0 0 6px var(--acc); border: 1.5px solid var(--bg); }
 .cdot.busy { animation: pulse 1s ease-in-out infinite; }
 .cdot.err { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
 
@@ -402,3 +407,8 @@ html { scrollbar-gutter: stable; }
 .ro main input, .ro main textarea { pointer-events: none; }
 .ro .chips, .ro [data-act="fdel"], .ro [data-act="unlink"], .ro [data-act="e-edit"], .ro [data-act="e-del"], .ro .composer,
 .ro .avwrap .cam, .ro [data-act="link"], .ro .pcell.add, .ro [data-act="node-menu"], .ro [data-gs="expand"] { display: none !important; }
+/* capçalera del diari al mòbil: icones més justes perquè el nom hi càpiga */
+@media (max-width: 480px) {
+  .brow { gap: 0; }
+  .brow .icon-btn { width: 34px; }
+}
