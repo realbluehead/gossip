@@ -23,6 +23,8 @@ const ICON = {
   graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>',
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
   fit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
 };
 
@@ -336,6 +338,7 @@ function renderHome() {
   app.innerHTML = `
     <header class="bar home">
       <div class="brow"><h1>Gossip</h1><div class="sp"></div>
+        <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
         <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></div>
       <form class="qline" id="qf" autocomplete="off">
@@ -755,6 +758,13 @@ document.addEventListener('click', async e => {
   switch (t.dataset.act) {
     case 'back': goBack(); break;
     case 'menu': return mainMenu();
+    case 'theme': {
+      // alterna clar / fosc (el mode automàtic continua al menú ⋯)
+      const k = isDark() ? 'light' : 'dark';
+      lsSet('theme', k); applyTheme(k);
+      t.innerHTML = isDark() ? ICON.sun : ICON.moon;
+      return;
+    }
     case 'q-clear': qActor = null; drawActor(); $('#qa')?.focus(); break;
     case 'more': diaryLimit += 100; drawDiary(); break;
     case 'quick-person': {
@@ -1006,10 +1016,31 @@ async function mainMenu() {
   const k = await sheet('Gossip', [
     { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
     { k: 'imp', label: '⬇︎ Importa una còpia' },
-    { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` }], note);
+    { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
+    { k: 'reset', label: '⚠ Reset: esborra totes les dades', danger: true }], note);
   if (k === 'exp') exportAll();
   if (k === 'imp') importAll();
   if (k === 'theme') themeMenu();
+  if (k === 'reset') resetAll();
+}
+
+// Esborra totes les fitxes, notes, fotos, relacions i el diari d'aquest dispositiu (amb doble confirmació)
+async function resetAll() {
+  const total = S.nodes.size;
+  const k = await sheet('Esborrar totes les dades?',
+    [{ k: 'exp', label: '⬆︎ Primer fes una còpia de seguretat' }, { k: 'ok', label: 'Continua i esborra-ho tot', danger: true }],
+    `S'esborraran les ${total} fitxes amb totes les notes, fotos, relacions i el diari. No es pot desfer.`);
+  if (k === 'exp') return exportAll();
+  if (k !== 'ok') return;
+  const r = await form('Confirma el reset', [{ name: 'w', label: 'Escriu ESBORRA per confirmar' }]);
+  if (!r) return;
+  if (r.w.trim().toUpperCase() !== 'ESBORRA') return toast('No s\'ha esborrat res');
+  for (const st of ['nodes', 'entries', 'links', 'blobs', 'log']) await tx(st, 'readwrite', o => o.clear());
+  for (const m of Object.values(S)) m.clear();
+  pos.clear(); G.shown.clear(); G.open.clear(); G.sel = null; qActor = null;
+  try { localStorage.removeItem('lastNode'); } catch {}
+  toast('Totes les dades esborrades');
+  if (location.hash === '#/' || !location.hash) route(); else location.hash = '#/';
 }
 
 /* ---------- Mapa de relacions ---------- */
