@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -402,10 +402,10 @@ function renderHome() {
     <header class="bar home">
       <div class="brow"><a class="icon-btn" href="#/" aria-label="Tots els diaris">${ICON.back}</a>
         <h1 class="dtitle grow" id="dtitle"></h1>
-        <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
-        ${cloudBtn()}
         ${window.FIREBASE_CONFIG && roleOf(S.diaries.get(curDiary)) === 'own' ? `<button class="icon-btn" data-act="share" title="Comparteix" aria-label="Comparteix">${ICON.share}</button>` : ''}
+        ${cloudBtn()}
+        <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <button class="icon-btn" data-act="dmenu" aria-label="Opcions del diari">${ICON.more}</button></div>
       ${readOnly() ? `<p class="roband">Només lectura · diari de ${esc(S.diaries.get(curDiary)?.ownerEmail || 'una altra persona')}</p>` : ''}
       <form class="qline" id="qf" autocomplete="off"${readOnly() ? ' hidden' : ''}>
@@ -1227,8 +1227,8 @@ async function renderDiaries() {
       <span class="bspine"></span><b>${esc(d.name)}</b><small class="bcount" data-d="${d.id}">&nbsp;</small>
       <small class="bmeta">${diaryBadge(d)}</small>${roleOf(d) !== 'own' && !lsGet('seen:' + d.id) ? '<i class="bnew">Nou</i>' : ''}</a>`;
   app.innerHTML = `<header class="bar home"><div class="brow"><h1>Gossip</h1><div class="sp"></div>
-        <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         ${cloudBtn()}
+        <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></div></header>
     <main class="shelf">
       ${all.length ? '' : `<div class="empty"><b>Encara no tens cap diari</b>Crea'n un per començar a apuntar gent i llocs.
