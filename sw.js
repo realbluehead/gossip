@@ -1,5 +1,5 @@
 // Cache de l'app per poder-la obrir sense connexió. Primer xarxa, si falla, cache.
-const CACHE = 'gossip-v2';
+const CACHE = 'gossip-1.0.0';
 const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com$/;
 const ASSETS = ['./', 'index.html', 'app.js', 'style.css', 'icon.svg', 'manifest.webmanifest'];
 
@@ -23,7 +23,9 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (origin !== location.origin) return;
-  e.respondWith(fetch(req).then(res => {
+  if (new URL(req.url).pathname.endsWith('/version.json')) return; // sempre directe a la xarxa
+  // no-cache: sempre pregunta al servidor si el fitxer ha canviat (així les versions noves arriben de seguida)
+  e.respondWith(fetch(req, { cache: 'no-cache' }).then(res => {
     const copy = res.clone();
     caches.open(CACHE).then(c => c.put(req, copy));
     return res;

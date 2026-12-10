@@ -2,6 +2,9 @@
 /* Gossip — fitxes de persones i llocs/grups, relacionades entre elles.
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
+// Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
+const VERSION = '1.0.0';
+
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1012,7 +1015,7 @@ async function themeMenu() {
 async function mainMenu() {
   const last = +lsGet('lastExport');
   const note = `Les dades només es guarden en aquest dispositiu i navegador. Fes còpies de tant en tant per no perdre-les.
-    <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
+    <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b><br><small>Versió ${VERSION}</small>`;
   const k = await sheet('Gossip', [
     { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
     { k: 'imp', label: '⬇︎ Importa una còpia' },
@@ -1065,12 +1068,11 @@ function renderGraph(startId) {
   if (startId && S.nodes.has(startId)) { graphStart(startId); history.replaceState(null, '', '#/mapa'); lastRoute = '/mapa'; }
   app.innerHTML = `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Enrere">${ICON.back}</button>
       <h2 class="grow">Mapa</h2>
-      <button class="icon-btn" data-g="search" aria-label="Busca">${ICON.search}</button>
       <button class="icon-btn" data-g="out" aria-label="Allunya">−</button>
       <button class="icon-btn" data-g="in" aria-label="Apropa">＋</button>
       <button class="icon-btn" data-g="fit" aria-label="Encaixa">${ICON.fit}</button></header>
     <canvas id="cv"></canvas>
-    <div class="gsearch" id="gs" hidden><input id="gq" type="search" placeholder="Busca una persona o un lloc…" autocomplete="off"><div id="gl"></div></div>
+    <div class="gsearch" id="gs"><input id="gq" type="search" placeholder="Busca una persona o un lloc…" autocomplete="off"><div id="gl" class="gdrop" hidden></div></div>
     <div class="gsel" id="gsel" hidden></div>`;
   const cv = $('#cv'), ctx = cv.getContext('2d'), bar = $('.bar'), gs = $('#gs'), gq = $('#gq'), gl = $('#gl'), gsel = $('#gsel');
   const cs = getComputedStyle(document.documentElement);
@@ -1195,10 +1197,11 @@ function renderGraph(startId) {
   }
   function size() {
     dpr = devicePixelRatio || 1;
-    const top = bar.getBoundingClientRect().bottom, W0 = W, H0 = H;
+    gs.style.top = bar.getBoundingClientRect().bottom + 'px';
+    const top = gs.getBoundingClientRect().bottom, W0 = W, H0 = H;
     W = innerWidth; H = innerHeight - top;
     if (W0) { view.x += (W - W0) / 2; view.y += (H - H0) / 2; } // en girar el mòbil, conserva el centre
-    cv.style.top = top + 'px'; cv.style.height = H + 'px'; gs.style.top = top + 'px';
+    cv.style.top = top + 'px'; cv.style.height = H + 'px';
     cv.width = W * dpr; cv.height = H * dpr;
     draw();
   }
@@ -1266,10 +1269,11 @@ function renderGraph(startId) {
   }
 
   /* --- buscador --- */
-  function openSearch(show = true) {
-    gs.hidden = !show;
-    if (show) { gq.value = ''; drawList(); setTimeout(() => gq.focus(), 50); }
-  }
+  // El cercador sempre és a dalt; la llista de resultats només es desplega mentre l'uses
+  // (o quan el mapa és buit).
+  function showList(show) { gl.hidden = !show; if (show) drawList(); }
+  gq.addEventListener('focus', () => showList(true));
+  gq.addEventListener('blur', () => setTimeout(() => { if (G.shown.size && document.activeElement !== gq) showList(false); }, 150));
   function drawList() {
     const q = norm(gq.value.trim());
     let items;
@@ -1295,11 +1299,15 @@ function renderGraph(startId) {
   gq.addEventListener('input', drawList);
   gq.addEventListener('keydown', e => {
     if (e.key === 'Enter') { const b = $('.sitem', gl); if (b) b.click(); }
-    if (e.key === 'Escape' && G.shown.size) openSearch(false);
+    if (e.key === 'Escape') { gq.value = ''; gq.blur(); if (G.shown.size) showList(false); }
   });
+  gl.addEventListener('pointerdown', e => e.preventDefault()); // que el camp no perdi el focus abans del clic
   gl.addEventListener('click', e => {
     const id = e.target.closest('[data-id]')?.dataset.id; if (!id) return;
-    graphStart(id); openSearch(false);
+    gq.value = ''; gq.blur(); showList(false);
+    const o = objs.get(id);
+    if (o && G.shown.has(id)) { select(id); center(o); return; } // ja és al mapa: només el centra
+    graphStart(id);
     objs.clear(); pos.clear(); rebuild(); settle(); drawSel();
   });
 
@@ -1352,17 +1360,53 @@ function renderGraph(startId) {
     if (g === 'in') zoomAt(W / 2, H / 2, view.k * 1.3);
     if (g === 'out') zoomAt(W / 2, H / 2, view.k / 1.3);
     if (g === 'fit') fit();
-    if (g === 'search') openSearch(gs.hidden);
   });
 
   rebuild();
   size();
-  if (!G.shown.size) openSearch(true);
+  if (!G.shown.size) { showList(true); setTimeout(() => gq.focus(), 50); }
   else if (N.some(o => !pos.has(o.n.id))) settle();
   else { alpha = 0.05; fit(); kick(alpha); }
   drawSel();
   addEventListener('resize', size);
   graphStop = () => { dead = true; cancelAnimationFrame(raf); savePos(); removeEventListener('resize', size); };
+}
+
+/* ---------- Versions noves ---------- */
+const semverGt = (a, b) => {
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
+let checking = false;
+async function checkVersion() {
+  if (checking || !location.protocol.startsWith('http') || !navigator.onLine) return;
+  checking = true;
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const v = String((await r.json()).version || '');
+    if (!/^\d+\.\d+\.\d+$/.test(v) || !semverGt(v, VERSION)) return;
+    // si ja hem provat d'actualitzar a aquesta versió en aquesta sessió i no ha arribat, no insistim (evita bucles)
+    let tried = null; try { tried = sessionStorage.getItem('updTried'); } catch {}
+    if (tried === v) return;
+    try { sessionStorage.setItem('updTried', v); } catch {}
+    await updateTo(v);
+  } catch { /* sense connexió o error: ja ho provarem més tard */ } finally { checking = false; }
+}
+async function updateTo(v) {
+  flush();
+  const box = document.createElement('div');
+  box.className = 'upd';
+  box.innerHTML = `<div><b>Nova versió ${esc(v)}</b><span>Ara tens la ${esc(VERSION)}. Actualitzant…</span></div>`;
+  document.body.append(box);
+  await new Promise(r => setTimeout(r, 1400));
+  // «hard reload»: buida la cache de l'app, força la descàrrega dels fitxers nous i recarrega
+  try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
+  await Promise.all(['./', 'index.html', 'app.js', 'style.css', 'sw.js', 'manifest.webmanifest']
+    .map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
+  try { await (await navigator.serviceWorker?.getRegistration())?.update(); } catch {}
+  location.reload();
 }
 
 /* ---------- Navegació ---------- */
@@ -1393,4 +1437,7 @@ addEventListener('hashchange', () => { inApp = true; route(); });
   navigator.storage?.persist?.();
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  checkVersion();
+  // en tornar a l'app (des d'una altra app o pestanya) mira si hi ha versió nova
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 })();
