@@ -331,3 +331,9 @@ body::after { position: fixed; inset: 0; pointer-events: none; z-index: 30;
 .cam, .av.grp:not(:has(img)) { filter: grayscale(1) contrast(1.2); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) :is(.cam, .av.grp:not(:has(img))) { filter: grayscale(1) sepia(1) hue-rotate(115deg) saturate(2.5) brightness(1.1); } }
 :root[data-theme="dark"] :is(.cam, .av.grp:not(:has(img))) { filter: grayscale(1) sepia(1) hue-rotate(115deg) saturate(2.5) brightness(1.1); }
+/* Totes les capçaleres amb la mateixa amplada de contingut (720px centrat), com la portada */
+.bar { padding-left: max(10px, calc((100% - 720px) / 2)); padding-right: max(10px, calc((100% - 720px) / 2)); }
+.bar.home .brow, .bar.home .qline { max-width: none; }
+/* l'espai de la barra de desplaçament sempre reservat, perquè l'amplada no salti entre pantalles */
+html { scrollbar-gutter: stable; }
+.gsearch, .gsel { max-width: 700px; }
