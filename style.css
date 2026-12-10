@@ -351,3 +351,7 @@ html { scrollbar-gutter: stable; }
 .upd b { color: var(--acc); font-size: 17px; letter-spacing: .08em; text-transform: uppercase; }
 .upd span { color: var(--muted); font-size: 14px; }
 .upd span::after { content: "▮"; margin-left: 4px; animation: pulse 1s steps(1) infinite; }
+
+.foot { text-align: center; padding: 8px 0 calc(28px + env(safe-area-inset-bottom)); margin-top: -80px; }
+.foot button { font: 400 11px var(--f-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); padding: 6px 10px; }
+.foot button:hover { color: var(--acc); }

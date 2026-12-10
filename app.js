@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -351,7 +351,8 @@ function renderHome() {
         <div class="sugg" id="sugg" hidden></div>
       </form>
     </header>
-    <main class="diary" id="diary"></main>`;
+    <main class="diary" id="diary"></main>
+    <footer class="foot"><button data-act="about">Gossip v${VERSION}</button></footer>`;
   drawActor();
   drawDiary();
   $('#qf').onsubmit = e => { e.preventDefault(); submitQuick(); };
@@ -761,6 +762,7 @@ document.addEventListener('click', async e => {
   switch (t.dataset.act) {
     case 'back': goBack(); break;
     case 'menu': return mainMenu();
+    case 'about': return aboutMenu();
     case 'theme': {
       // alterna clar / fosc (el mode automàtic continua al menú ⋯)
       const k = isDark() ? 'light' : 'dark';
@@ -1015,12 +1017,14 @@ async function themeMenu() {
 async function mainMenu() {
   const last = +lsGet('lastExport');
   const note = `Les dades només es guarden en aquest dispositiu i navegador. Fes còpies de tant en tant per no perdre-les.
-    <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b><br><small>Versió ${VERSION}</small>`;
+    <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
   const k = await sheet('Gossip', [
     { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
     { k: 'imp', label: '⬇︎ Importa una còpia' },
     { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
+    { k: 'about', label: `ⓘ Quant a Gossip · v${VERSION}` },
     { k: 'reset', label: '⚠ Reset: esborra totes les dades', danger: true }], note);
+  if (k === 'about') aboutMenu();
   if (k === 'exp') exportAll();
   if (k === 'imp') importAll();
   if (k === 'theme') themeMenu();
@@ -1373,6 +1377,15 @@ function renderGraph(startId) {
 }
 
 /* ---------- Versions noves ---------- */
+async function aboutMenu() {
+  const k = await sheet(`Gossip v${VERSION}`, [{ k: 'check', label: '↻ Busca actualitzacions' }],
+    `Fitxes de persones i llocs, i les seves relacions.<br>Les dades només es guarden en aquest dispositiu.<br><br>
+     <small>Versió ${VERSION} · ${S.nodes.size} ${S.nodes.size === 1 ? 'fitxa' : 'fitxes'} · ${S.log.size} ${S.log.size === 1 ? 'entrada' : 'entrades'} al diari</small>`);
+  if (k !== 'check') return;
+  try { sessionStorage.removeItem('updTried'); } catch {}
+  const found = await checkVersion(true);
+  if (!found) toast(navigator.onLine ? `Ja tens l'última versió (${VERSION})` : 'Sense connexió');
+}
 const semverGt = (a, b) => {
   const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
@@ -1386,12 +1399,13 @@ async function checkVersion() {
     const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
     if (!r.ok) return;
     const v = String((await r.json()).version || '');
-    if (!/^\d+\.\d+\.\d+$/.test(v) || !semverGt(v, VERSION)) return;
+    if (!/^\d+\.\d+\.\d+$/.test(v) || !semverGt(v, VERSION)) return false;
     // si ja hem provat d'actualitzar a aquesta versió en aquesta sessió i no ha arribat, no insistim (evita bucles)
     let tried = null; try { tried = sessionStorage.getItem('updTried'); } catch {}
     if (tried === v) return;
     try { sessionStorage.setItem('updTried', v); } catch {}
     await updateTo(v);
+    return true;
   } catch { /* sense connexió o error: ja ho provarem més tard */ } finally { checking = false; }
 }
 async function updateTo(v) {

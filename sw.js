@@ -1,5 +1,5 @@
 // Cache de l'app per poder-la obrir sense connexió. Primer xarxa, si falla, cache.
-const CACHE = 'gossip-1.0.0';
+const CACHE = 'gossip-1.1.0';
 const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com$/;
 const ASSETS = ['./', 'index.html', 'app.js', 'style.css', 'icon.svg', 'manifest.webmanifest'];
 
