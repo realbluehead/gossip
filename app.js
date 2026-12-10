@@ -1048,7 +1048,7 @@ const pos = new Map();
 let graphStop = null;
 
 /* Mapa per exploració: comença buit; tries un node i surt amb les seves relacions directes.
-   Doble toc a un node → hi afegeix les seves relacions. Un toc → el selecciona (i pots obrir-ne la fitxa).
+   Un toc → selecciona i centra el node. Doble toc → obre la fitxa. «Expandeix» (barra de baix) → hi afegeix les seves relacions.
    L'estat es manté mentre l'app és oberta, per tornar-hi després de mirar una fitxa. */
 const G = { shown: new Set(), open: new Set(), sel: null };
 const neighbors = id => linksOf(id).map(x => x.other.id);
@@ -1195,8 +1195,9 @@ function renderGraph(startId) {
   }
   function size() {
     dpr = devicePixelRatio || 1;
-    const top = bar.getBoundingClientRect().bottom;
+    const top = bar.getBoundingClientRect().bottom, W0 = W, H0 = H;
     W = innerWidth; H = innerHeight - top;
+    if (W0) { view.x += (W - W0) / 2; view.y += (H - H0) / 2; } // en girar el mòbil, conserva el centre
     cv.style.top = top + 'px'; cv.style.height = H + 'px'; gs.style.top = top + 'px';
     cv.width = W * dpr; cv.height = H * dpr;
     draw();
@@ -1251,6 +1252,18 @@ function renderGraph(startId) {
     alpha = Math.min(alpha, 0.1); kick(alpha); drawSel();
   }
   function select(id) { G.sel = id; draw(); drawSel(); }
+  // Desplaça la vista suaument fins a tenir el node al mig (deixant lloc per a la barra de baix)
+  let camRaf = 0;
+  function center(o) {
+    cancelAnimationFrame(camRaf);
+    const x0 = view.x, y0 = view.y, x1 = W / 2 - o.x * view.k, y1 = (H - 70) / 2 - o.y * view.k, t0 = performance.now();
+    const step = t => {
+      const p = Math.min(1, (t - t0) / 320), e = 1 - Math.pow(1 - p, 3);
+      view.x = x0 + (x1 - x0) * e; view.y = y0 + (y1 - y0) * e; draw();
+      if (p < 1 && !dead) camRaf = requestAnimationFrame(step);
+    };
+    camRaf = requestAnimationFrame(step);
+  }
 
   /* --- buscador --- */
   function openSearch(show = true) {
@@ -1323,8 +1336,9 @@ function renderGraph(startId) {
     if (ptrs.size < 2) pinch = null;
     if (e.type === 'pointerup' && drag && !moved) {
       const o = drag.node, t = performance.now();
-      if (o && lastTap && lastTap.id === o.n.id && t - lastTap.t < 350) { lastTap = null; expand(o.n.id); }
-      else { lastTap = o ? { id: o.n.id, t } : null; select(o ? o.n.id : null); }
+      // un toc: selecciona i centra · doble toc: obre la fitxa
+      if (o && lastTap && lastTap.id === o.n.id && t - lastTap.t < 350) { lastTap = null; savePos(); location.hash = '#/n/' + o.n.id; }
+      else { lastTap = o ? { id: o.n.id, t } : null; select(o ? o.n.id : null); if (o) center(o); }
     }
     if (drag?.node) drag.node.fixed = false;
     drag = null;
