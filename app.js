@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1409,6 +1409,23 @@ let graphStop = null;
    L'estat es manté mentre l'app és oberta, per tornar-hi després de mirar una fitxa. */
 const G = { shown: new Set(), open: new Set(), sel: null };
 const neighbors = id => linksOf(id).map(x => x.other.id);
+// Tipus de relació, per agrupar el mapa en sectors (es dedueix de l'etiqueta)
+const REL = {
+  fam: { label: 'Família i amor', re: /casa[dt]|matrimoni|marit|esposa|dona d|fill|filla|pare|mare|germ[àa]|bessons|cos[íi]|nebo[td]|padr[íi]|padrina|avi\b|[àa]via|net[a]?\b|n[ée]t\b|cunya|sogr|tiet|tia\b|oncle|madrastr|padrastr|parella|prome[sz]|nòvi|novi|nuvi|estim|enamor|amant|famíl|família/i },
+  enemy: { label: 'Enemics', re: /enemi|rival|tra[ïi]|denunci|mata|mort|assassin|enverin|segrest|empreson|castig|apunyal|xantatj|arru[ïi]n|enfronta|odi|venjan|veng|ataca|amena/i },
+  ally: { label: 'Amics i aliats', re: /amic|amig|alia|mestre|mentor|protect|ajud|salva|confia|fidel|company|col·leg|col.leg|soci|deu favors|majordom|criat|valet|servent|esclau|metge|professor|alumne|seguidor|cap\b|membre|rescat|ve[ïi]|conei|padrí de casament|equip/i },
+  other: { label: 'Altres' },
+  place: { label: 'Llocs i grups' },
+};
+const REL_ORDER = ['fam', 'ally', 'other', 'enemy', 'place'];
+function relCat(label, other) {
+  if (other && other.kind === 'group') return 'place';
+  // mana la paraula clau que surt primer («el va empresonar per salvar el pare» → enemic)
+  const t = label || '';
+  let best = 'other', at = Infinity;
+  for (const k of ['fam', 'enemy', 'ally']) { const m = REL[k].re.exec(t); if (m && m.index < at) { at = m.index; best = k; } }
+  return best;
+}
 function graphStart(id) {
   G.shown = new Set([id, ...neighbors(id)]); G.open = new Set([id]); G.sel = id;
 }
@@ -1434,9 +1451,9 @@ function renderGraph(startId) {
   function obj(n, near) {
     let o = objs.get(n.id);
     if (o) return o;
-    const p = pos.get(n.id), ang = Math.random() * Math.PI * 2, rr = 90 + Math.random() * 40;
-    o = { n, x: p?.x ?? (near ? near.x + Math.cos(ang) * rr : 0), y: p?.y ?? (near ? near.y + Math.sin(ang) * rr : 0),
-      vx: 0, vy: 0, r: isP(n) ? 20 : 26, img: null, fixed: false, label: nameOf(n) };
+    const p = pos.get(n.id);
+    o = { n, x: near ? near.x : p?.x ?? 0, y: near ? near.y : p?.y ?? 0,
+      vx: 0, vy: 0, r: isP(n) ? 20 : 26, r0: isP(n) ? 20 : 26, img: null, fixed: false, label: nameOf(n) };
     if (n.photo) blobURL(n.photo).then(u => { if (!u) return; const im = new Image(); im.onload = () => { o.img = im; draw(); }; im.src = u; });
     objs.set(n.id, o);
     return o;
@@ -1450,45 +1467,61 @@ function renderGraph(startId) {
     for (const o of N) o.hidden = neighbors(o.n.id).filter(id => !G.shown.has(id)).length;
   }
 
-  let W = 0, H = 0, dpr = 1, raf = 0, dead = false, alpha = 1, drag = null, pinch = null, moved = false, lastTap = null;
+  let W = 0, H = 0, dpr = 1, dead = false, drag = null, pinch = null, moved = false, lastTap = null;
   const view = { x: 0, y: 0, k: 1 };
   const ptrs = new Map();
 
-  function tick() {
-    for (let i = 0; i < N.length; i++) {
-      const a = N[i];
-      for (let j = i + 1; j < N.length; j++) {
-        const b = N[j];
-        let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
-        if (d2 > 360000) continue;
-        if (d2 < 1) { dx = Math.random() - .5; dy = Math.random() - .5; d2 = 1; }
-        const d = Math.sqrt(d2), f = 4200 / d2 * alpha;
-        dx /= d; dy /= d;
-        a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+  // Disposició en sectors: el node triat al mig; els veïns en cercle, agrupats per tipus de relació.
+  // Les posicions es calculen (no hi ha simulació), així que res no se superposa.
+  let sectors = [];
+  function layout() {
+    sectors = [];
+    const c = objs.get(G.sel) || N[0]; if (!c) return;
+    c.tx = 0; c.ty = 0; c.ang = null; c.cat = null; c.rel = '';
+    const groups = Object.fromEntries(REL_ORDER.map(k => [k, []]));
+    for (const { link, other } of linksOf(c.n.id)) {
+      const o = objs.get(other.id); if (!o) continue;
+      o.cat = relCat(link.label, other); o.rel = link.label || '';
+      groups[o.cat].push(o);
+    }
+    const used = REL_ORDER.filter(k => groups[k].length);
+    const count = used.reduce((a, k) => a + groups[k].length, 0);
+    if (!count) return;
+    const slots = count + (used.length > 1 ? used.length : 0); // un buit entre sectors
+    const R = Math.max(150, slots * 50 / (2 * Math.PI));
+    let i = 0;
+    for (const k of used) {
+      const list = groups[k].sort((a, b) => a.label.localeCompare(b.label));
+      const a0 = i;
+      for (const o of list) {
+        o.ang = i / slots * Math.PI * 2 - Math.PI / 2;
+        o.tx = Math.cos(o.ang) * R; o.ty = Math.sin(o.ang) * R; i++;
       }
+      const mid = ((a0 + i - 1) / 2) / slots * Math.PI * 2 - Math.PI / 2;
+      if (used.length > 1) sectors.push({ k, ang: mid, r: R * 0.66 });
+      if (used.length > 1) i++;
     }
-    for (const e of E) {
-      const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.hypot(dx, dy) || 1;
-      const target = isP(e.a.n) && isP(e.b.n) ? 110 : 140;
-      const f = (d - target) * 0.05 * alpha, ux = dx / d, uy = dy / d;
-      e.a.vx += ux * f; e.a.vy += uy * f; e.b.vx -= ux * f; e.b.vy -= uy * f;
-    }
-    for (const o of N) {
-      o.vx -= o.x * 0.003 * alpha; o.vy -= o.y * 0.003 * alpha;
-      if (o.fixed) { o.vx = o.vy = 0; continue; }
-      o.vx *= 0.55; o.vy *= 0.55; o.x += o.vx; o.y += o.vy;
-    }
-    alpha *= 0.985;
+    c.R = R;
   }
+  // Mou els nodes (i la vista) fins a la disposició nova
+  let animRaf = 0;
+  function animate(ms = 450) {
+    cancelAnimationFrame(animRaf);
+    const from = N.map(o => ({ o, x: o.x, y: o.y }));
+    const v0 = { ...view }, v1 = fitView(true), t0 = performance.now();
+    const step = t => {
+      const p = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - p, 3);
+      for (const f of from) { f.o.x = f.x + (f.o.tx - f.x) * e; f.o.y = f.y + (f.o.ty - f.y) * e; }
+      view.x = v0.x + (v1.x - v0.x) * e; view.y = v0.y + (v1.y - v0.y) * e; view.k = v0.k + (v1.k - v0.k) * e;
+      draw();
+      if (p < 1 && !dead) animRaf = requestAnimationFrame(step); else savePos();
+    };
+    animRaf = requestAnimationFrame(step);
+  }
+  function snap() { for (const o of N) { o.x = o.tx ?? o.x; o.y = o.ty ?? o.y; } }
   function savePos() { N.forEach(o => pos.set(o.n.id, { x: o.x, y: o.y })); }
-  function loop() {
-    if (dead) return;
-    tick(); draw();
-    if (alpha > 0.01 || drag?.node) raf = requestAnimationFrame(loop);
-    else { raf = 0; savePos(); }
-  }
-  function kick(a = 0.3) { alpha = Math.max(alpha, a); if (!raf && !dead) raf = requestAnimationFrame(loop); }
-
+  const CATC = { fam: '#e0567a', enemy: '#e08a2b', ally: C.acc, other: C.muted, place: C.muted };
+  const catColor = k => CATC[k] || C.muted;
   function shape(o, grow = 0) {
     ctx.beginPath();
     const r = o.r + grow;
@@ -1501,15 +1534,29 @@ function renderGraph(startId) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
     ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.x, dpr * view.y);
     const sel = G.sel && objs.get(G.sel);
+    // mida mínima dels nodes en pantalla (sense que es toquin entre veïns)
+    const rmin = Math.min(11, 50 * view.k * 0.42) / view.k;
+    for (const o of N) o.r = Math.max(o.r0, o === sel ? 16 / view.k : rmin);
+    // relacions entre veïns: molt suaus, per no tapar res
+    ctx.lineWidth = 1; ctx.strokeStyle = C.line; ctx.globalAlpha = 0.35;
+    for (const e of E) if (e.a !== sel && e.b !== sel) { ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(e.b.x, e.b.y); ctx.stroke(); }
+    ctx.globalAlpha = 1;
     for (const e of E) {
-      const hl = sel && (e.a === sel || e.b === sel);
-      ctx.lineWidth = hl ? 2 : 1.2; ctx.strokeStyle = hl ? C.acc : C.line;
+      if (e.a !== sel && e.b !== sel) continue;
+      const o = e.a === sel ? e.b : e.a;
+      ctx.lineWidth = 1.4; ctx.strokeStyle = catColor(o.cat);
       ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(e.b.x, e.b.y); ctx.stroke();
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    if (view.k > 0.55) {
-      ctx.font = '10px "Share Tech Mono", ui-monospace, monospace'; ctx.fillStyle = C.muted;
-      for (const e of E) if (e.label) ctx.fillText(e.label.slice(0, 22), (e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2 - 6);
+    // nom de cada sector
+    const px = n => n / view.k; // mida de lletra fixa en pantalla
+    {
+      ctx.font = `${px(10)}px "Share Tech Mono", ui-monospace, monospace`;
+      for (const sc of sectors) {
+        const x = Math.cos(sc.ang) * sc.r, y = Math.sin(sc.ang) * sc.r, t = REL[sc.k].label.toUpperCase();
+        ctx.lineWidth = px(4); ctx.strokeStyle = C.bg; ctx.strokeText(t, x, y);
+        ctx.fillStyle = catColor(sc.k); ctx.fillText(t, x, y);
+      }
     }
     for (const o of N) {
       ctx.save(); shape(o); ctx.fillStyle = C['acc-soft']; ctx.fill();
@@ -1538,11 +1585,31 @@ function renderGraph(startId) {
         ctx.fillStyle = C.acc; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx - w / 2, by - 8, w, 16, 3) : ctx.rect(bx - w / 2, by - 8, w, 16); ctx.fill();
         ctx.fillStyle = C.bg; ctx.fillText(t, bx, by + 1);
       }
-      if (view.k > 0.35) {
-        ctx.font = '12px "Share Tech Mono", ui-monospace, monospace';
-        const txt = o.label.length > 20 ? o.label.slice(0, 19) + '…' : o.label;
-        ctx.lineWidth = 3; ctx.strokeStyle = C.bg; ctx.strokeText(txt, o.x, o.y + o.r + 12);
-        ctx.fillStyle = o === sel ? C.acc : C.fg; ctx.fillText(txt, o.x, o.y + o.r + 12);
+      {
+        const mc = o === sel ? 26 : maxChars(), txt = o.label.length > mc ? o.label.slice(0, mc - 1) + '…' : o.label;
+        const gap = 50 * view.k; // espai en pantalla entre dos veïns
+        if (o === sel && sectors.length) { /* el nom ja surt a la barra de baix */ }
+        else if (o.ang == null || o === sel) {
+          ctx.font = `${px(13)}px "Share Tech Mono", ui-monospace, monospace`;
+          ctx.lineWidth = px(3); ctx.strokeStyle = C.bg; ctx.strokeText(txt, o.x, o.y + o.r + px(12));
+          ctx.fillStyle = o === sel ? C.acc : C.fg; ctx.fillText(txt, o.x, o.y + o.r + px(12));
+        } else if (gap >= 9) {
+          // nom en la direcció del radi, cap enfora; a l'esquerra es gira perquè no quedi cap per avall
+          const left = Math.cos(o.ang) < -1e-6;
+          ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(left ? o.ang + Math.PI : o.ang);
+          ctx.textAlign = left ? 'right' : 'left';
+          const two = o.rel && gap >= 24, fs = Math.min(12, gap * 0.85);
+          const dx = (o.r + px(6)) * (left ? -1 : 1), y1 = two ? -px(5) : 0;
+          ctx.font = `${px(fs)}px "Share Tech Mono", ui-monospace, monospace`;
+          ctx.lineWidth = px(3); ctx.strokeStyle = C.bg; ctx.strokeText(txt, dx, y1);
+          ctx.fillStyle = C.fg; ctx.fillText(txt, dx, y1);
+          if (two) {
+            const r = o.rel.length > mc + 4 ? o.rel.slice(0, mc + 3) + '…' : o.rel;
+            ctx.font = `${px(10)}px "Share Tech Mono", ui-monospace, monospace`;
+            ctx.strokeText(r, dx, px(7)); ctx.fillStyle = catColor(o.cat); ctx.fillText(r, dx, px(7));
+          }
+          ctx.restore();
+        }
       }
     }
   }
@@ -1556,15 +1623,21 @@ function renderGraph(startId) {
     cv.width = W * dpr; cv.height = H * dpr;
     draw();
   }
-  function fit() {
-    if (!N.length) { view.x = W / 2; view.y = H / 2; return draw(); }
+  // Vista que hi fa cabre tot: el cercle i els noms (que surten enfora uns 120 px)
+  function fitView(target) {
+    if (!N.length) return { x: W / 2, y: H / 2, k: 1 };
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const o of N) { x0 = Math.min(x0, o.x - o.r); y0 = Math.min(y0, o.y - o.r - 10); x1 = Math.max(x1, o.x + o.r + 10); y1 = Math.max(y1, o.y + o.r + 18); }
-    const pad = 40;
-    view.k = Math.min((W - pad * 2) / (x1 - x0), (H - pad * 2 - 70) / (y1 - y0), 1.4);
-    view.x = W / 2 - (x0 + x1) / 2 * view.k; view.y = (H - 70) / 2 - (y0 + y1) / 2 * view.k;
-    draw();
+    for (const o of N) {
+      const x = target ? o.tx ?? o.x : o.x, y = target ? o.ty ?? o.y : o.y;
+      x0 = Math.min(x0, x - o.r0); y0 = Math.min(y0, y - o.r0); x1 = Math.max(x1, x + o.r0); y1 = Math.max(y1, y + o.r0);
+    }
+    // marge en píxels per als noms (que es dibuixen a mida fixa de pantalla)
+    const pad = 12, L = N.length > 1 ? maxChars() * 7 + 10 : 30;
+    const k = Math.max(0.12, Math.min((W - pad * 2 - L * 2) / (x1 - x0 || 1), (H - pad * 2 - 70 - L * 1.4) / (y1 - y0 || 1), 1.3));
+    return { k, x: W / 2 - (x0 + x1) / 2 * k, y: (H - 70) / 2 - (y0 + y1) / 2 * k };
   }
+  function fit() { Object.assign(view, fitView(false)); draw(); }
+  const maxChars = () => Math.max(10, Math.min(22, Math.floor(W * 0.22 / 7)));
   const toWorld = (sx, sy) => ({ x: (sx - view.x) / view.k, y: (sy - view.y) / view.k });
   function zoomAt(sx, sy, k) {
     k = Math.max(0.15, Math.min(4, k));
@@ -1572,11 +1645,10 @@ function renderGraph(startId) {
     view.k = k; view.x = sx - w.x * k; view.y = sy - w.y * k; draw();
   }
   function hit(w) {
-    for (let i = N.length - 1; i >= 0; i--) { const o = N[i]; if (Math.hypot(o.x - w.x, o.y - w.y) < o.r + 8) return o; }
+    for (let i = N.length - 1; i >= 0; i--) { const o = N[i]; if (Math.hypot(o.x - w.x, o.y - w.y) < o.r + 6 / view.k) return o; }
     return null;
   }
-  // Simula fins que s'estabilitza i encaixa la vista (l'animació després és suau)
-  function settle(steps = 300) { alpha = 1; for (let i = 0; i < steps; i++) tick(); alpha = Math.min(alpha, 0.12); fit(); kick(alpha); }
+  function settle() { layout(); snap(); fit(); savePos(); }
 
   /* --- barra inferior amb el node seleccionat --- */
   function drawSel() {
@@ -1592,35 +1664,17 @@ function renderGraph(startId) {
   gsel.addEventListener('click', e => {
     if (e.target.closest('a')) savePos();
   });
-  // Anar a un node: es queda ell i les seves relacions directes; la resta (2n grau i més) desapareix.
-  // Els que ja hi eren mantenen la posició; els nous surten al seu voltant.
+  // Anar a un node: es queda ell (al mig) i les seves relacions directes, per sectors; la resta desapareix.
+  // Els que ja hi eren es desplacen fins al lloc nou; els nous surten del node triat.
   function focus(id) {
     const o = objs.get(id); if (!o) return;
     graphStart(id);
     for (const k of [...objs.keys()]) if (!G.shown.has(k)) objs.delete(k);
     rebuild(o);
-    alpha = 1; o.fixed = true; for (let i = 0; i < 200; i++) tick(); o.fixed = false;
-    alpha = Math.min(alpha, 0.1); kick(alpha);
-    // si algun node queda fora de la pantalla, reencaixa la vista; si no, centra el node
-    const out = N.some(n => { const sx = W / 2 + (n.x - o.x) * view.k, sy = (H - 70) / 2 + (n.y - o.y) * view.k;
-      return sx < 20 || sx > W - 20 || sy < 20 || sy > H - 90; });
-    if (out) { fit(); draw(); } else center(o);
+    layout(); animate();
     drawSel();
   }
   function select(id) { G.sel = id; draw(); drawSel(); }
-  // Desplaça la vista suaument fins a tenir el node al mig (deixant lloc per a la barra de baix)
-  let camRaf = 0;
-  function center(o) {
-    cancelAnimationFrame(camRaf);
-    const x0 = view.x, y0 = view.y, x1 = W / 2 - o.x * view.k, y1 = (H - 70) / 2 - o.y * view.k, t0 = performance.now();
-    const step = t => {
-      const p = Math.min(1, (t - t0) / 320), e = 1 - Math.pow(1 - p, 3);
-      view.x = x0 + (x1 - x0) * e; view.y = y0 + (y1 - y0) * e; draw();
-      if (p < 1 && !dead) camRaf = requestAnimationFrame(step);
-    };
-    camRaf = requestAnimationFrame(step);
-  }
-
   /* --- buscador --- */
   // El cercador sempre és a dalt; la llista de resultats només es desplega mentre l'uses
   // (o quan el mapa és buit).
@@ -1669,14 +1723,12 @@ function renderGraph(startId) {
     cv.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
     if (ptrs.size === 2) {
-      if (drag?.node) drag.node.fixed = false;
       const [p, q] = [...ptrs.values()];
       pinch = { d: Math.hypot(p.x - q.x, p.y - q.y), k: view.k }; drag = null; moved = true; return;
     }
     moved = false;
     const o = hit(toWorld(e.offsetX, e.offsetY));
-    drag = o ? { node: o, sx: e.offsetX, sy: e.offsetY } : { sx: e.offsetX, sy: e.offsetY, vx: view.x, vy: view.y };
-    if (o) o.fixed = true;
+    drag = { node: o, sx: e.offsetX, sy: e.offsetY, vx: view.x, vy: view.y };
   });
   cv.addEventListener('pointermove', e => {
     if (!ptrs.has(e.pointerId)) return;
@@ -1689,8 +1741,7 @@ function renderGraph(startId) {
     if (!drag) return;
     if (Math.hypot(e.offsetX - drag.sx, e.offsetY - drag.sy) > 6) moved = true;
     if (!moved) return;
-    if (drag.node) { const w = toWorld(e.offsetX, e.offsetY); drag.node.x = w.x; drag.node.y = w.y; kick(0.25); }
-    else { view.x = drag.vx + e.offsetX - drag.sx; view.y = drag.vy + e.offsetY - drag.sy; draw(); }
+    view.x = drag.vx + e.offsetX - drag.sx; view.y = drag.vy + e.offsetY - drag.sy; draw();
   });
   const up = e => {
     ptrs.delete(e.pointerId);
@@ -1699,10 +1750,9 @@ function renderGraph(startId) {
       const o = drag.node, t = performance.now();
       // un toc: selecciona i centra · doble toc: obre la fitxa
       if (o && lastTap && lastTap.id === o.n.id && t - lastTap.t < 350) { lastTap = null; savePos(); location.hash = '#/n/' + o.n.id; }
-      else if (o) { lastTap = { id: o.n.id, t }; if (o.n.id === G.sel) center(o); else focus(o.n.id); }
+      else if (o) { lastTap = { id: o.n.id, t }; if (o.n.id === G.sel) animate(); else focus(o.n.id); }
       else { lastTap = null; select(null); }
     }
-    if (drag?.node) drag.node.fixed = false;
     drag = null;
   };
   cv.addEventListener('pointerup', up);
@@ -1719,11 +1769,10 @@ function renderGraph(startId) {
   rebuild();
   size();
   if (!G.shown.size) { showList(true); setTimeout(() => gq.focus(), 50); }
-  else if (N.some(o => !pos.has(o.n.id))) settle();
-  else { alpha = 0.05; fit(); kick(alpha); }
+  else settle();
   drawSel();
   addEventListener('resize', size);
-  graphStop = () => { dead = true; cancelAnimationFrame(raf); savePos(); removeEventListener('resize', size); };
+  graphStop = () => { dead = true; cancelAnimationFrame(animRaf); savePos(); removeEventListener('resize', size); };
 }
 
 /* ---------- Versions noves ---------- */
