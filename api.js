@@ -32,7 +32,8 @@ window.gossipAPI = {
         id: n.id, kind: n.kind === 'person' ? 'persona' : 'lloc', name: n.name || '', alias: n.alias || '',
         fields: Object.fromEntries(n.fields.map(f => [f.k, f.v])),
         tags: n.tags || [],
-        links: linksOf(n.id).map(({ link, other }) => (other.name || other.alias || other.id) + (link.label ? ' (' + link.label + ')' : '')),
+        ...(n.type ? { type: n.type } : {}), ...(n.floors ? { floors: floorsText(n) } : {}),
+        links: linksOf(n.id).map(({ link, other }) => (other.name || other.alias || other.id) + (link.label ? ' (' + link.label + (link.unit ? ' ' + unitName(isEscala(other) ? other : n, link.unit) : '') + ')' : '')),
         notes: entriesOf(n.id).slice(0, 5).map(e => e.text).filter(Boolean),
       });
     }
@@ -45,6 +46,8 @@ window.gossipAPI = {
   //  { op:'field', node, k, v }                                 dada clau: valor (si la clau ja hi és, la substitueix)
   //  { op:'note', node, text, todo? }                           nota (el que n'has sabut); todo:true = pendent («pregunta-li…»), amb due:'AAAA-MM-DD' opcional (si no, es dedueix del text: «dijous», «demà»…). «@Nom» menciona una altra fitxa
   //  { op:'link', a, b, label }                                 relació; si ja existeix i l'etiqueta canvia, l'actualitza
+  //  { op:'link', a, b, label, unit }                          unit: porta d'una escala («2n 1a»)
+  //  { op:'escala', node, floors }                             converteix un lloc en escala de veïns amb pisos i portes
   //  { op:'tag', node, tag | tags:[] }                       etiquetes de la fitxa (#candidat, #futbol…)
   //  { op:'merge', node, into }                                fusiona dues fitxes que són la mateixa (queda «into»)
   async apply(ops) {
@@ -93,7 +96,7 @@ window.gossipAPI = {
         } else if (o.op === 'link') {
           const b = find(o.b);
           if (!b) { log.push('! no trobo «' + o.b + '»'); continue; }
-          const ex = linksOf(n.id).find(x => x.other.id === b.id);
+          let ex = linksOf(n.id).find(x => x.other.id === b.id);
           if (ex) {
             if (o.label && ex.link.label !== o.label) {
               const old = ex.link.label; ex.link.label = o.label; await put('links', ex.link);
@@ -103,7 +106,21 @@ window.gossipAPI = {
           } else {
             addLink(n.id, b.id, o.label || '');
             log.push('↔ ' + nameOf(n) + ' ↔ ' + nameOf(b) + (o.label ? ' (' + o.label + ')' : ''));
+            ex = linksOf(n.id).find(x => x.other.id === b.id);
           }
+          if (o.unit && ex) {
+            // porta d'una escala: «2n 1a» (el nom del pis i la porta, com surten a floors)
+            const e = isEscala(b) ? b : isEscala(n) ? n : null;
+            const u = e && unitKeys(e).find(x => norm(x.name) === norm(o.unit));
+            if (!u) log.push('! «' + o.unit + '» no és cap porta de ' + (e ? nameOf(e) : 'cap escala'));
+            else if (ex.link.unit !== u.key) { await setUnit(ex.link, u.key); log.push('🚪 ' + nameOf(n) + ' → ' + u.name); }
+          }
+        } else if (o.op === 'escala') {
+          // { op:'escala', node, floors: "4t: 1a, 2a\n3r: 1a, 2a\n…" }  el lloc passa a ser una escala de veïns amb aquests pisos (de dalt a baix)
+          if (isP(n)) { log.push('! ' + nameOf(n) + ' és una persona'); continue; }
+          await setPlaceType(n, 'escala');
+          if (o.floors) { n.floors = parseFloors(o.floors, floorsOf(n)); await saveNode(n); logAct({ type: 'floors', node: n.id, text: `${n.floors.length} pisos · ${unitKeys(n).length} portes` }); }
+          log.push('🏢 ' + nameOf(n) + ': ' + floorsOf(n).length + ' pisos, ' + unitKeys(n).length + ' portes');
         } else if (o.op === 'tag') {
           // { op:'tag', node, tag }  (o tags: [..]) etiqueta la fitxa: #candidat, #futbol…
           const add = addTags(n, [].concat(o.tags || o.tag || []));

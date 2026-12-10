@@ -514,3 +514,23 @@ dialog.prep { width: min(560px, calc(100vw - 24px)); }
 .prepw .actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .prepw .actions .sp { flex: 1; }
 .prepw section { margin: 0; padding: 0; border: 0; }
+/* Tipus de lloc */
+.ptype { margin: 4px auto 0; padding: 3px 10px; border: 1px solid var(--line); border-radius: 12px; font: 400 12px var(--f-mono); color: var(--muted); }
+.ptype:hover { color: var(--acc); border-color: var(--acc); }
+/* Escala: pisos i portes */
+.bld { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: 4px; padding: 6px; background: var(--card); }
+.flr { display: flex; gap: 8px; align-items: stretch; }
+.flr + .flr { border-top: 1px dashed var(--line); padding-top: 4px; }
+.fname { flex: none; width: 64px; padding-top: 6px; font: 400 12px var(--f-mono); color: var(--acc); text-transform: uppercase; letter-spacing: .06em; overflow: hidden; text-overflow: ellipsis; }
+.doors { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 4px; }
+.door { position: relative; min-height: 46px; padding: 4px 24px 4px 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); display: flex; flex-direction: column; gap: 3px; }
+.door.empty { border-style: dashed; }
+.dname { font: 400 10px var(--f-mono); color: var(--muted); letter-spacing: .08em; }
+.res { display: flex; align-items: center; gap: 5px; color: var(--fg); text-decoration: none; font-size: 13px; min-width: 0; }
+.res:hover { color: var(--acc); }
+.res .av.xs { flex: none; }
+.dadd { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 3px; color: var(--muted); font-size: 13px; }
+.dadd:hover { color: var(--acc); background: var(--acc-soft); }
+.loose { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+select.unit { margin-top: 4px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--card); color: var(--fg); font: inherit; font-size: 12px; }
+.dname { align-self: flex-start; }

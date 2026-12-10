@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.9.0';
+const VERSION = '2.10.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -498,7 +498,7 @@ function pick({ title, kind, exclude = new Set(), createLabel }) {
   });
 }
 function subline(n) {
-  const others = linksOf(n.id).filter(x => !isP(x.other)).map(x => nameOf(x.other));
+  const others = linksOf(n.id).filter(x => !isP(x.other)).map(x => nameOf(x.other) + (x.link.unit && unitName(x.other, x.link.unit) ? ` (${unitName(x.other, x.link.unit)})` : ''));
   if (isP(n)) return [n.name && n.alias ? n.alias : '', others.join(', ')].filter(Boolean).join(' · ');
   const np = linksOf(n.id).filter(x => isP(x.other)).length;
   return `${np} ${np === 1 ? 'persona' : 'persones'}${n.alias ? ' · ' + n.alias : ''}`;
@@ -880,6 +880,9 @@ function evHTML(e) {
   if (!n) return null;
   switch (e.type) {
     case 'create': return `<span class="evtag">${isP(n) ? 'Persona nova' : 'Lloc nou'}</span> ${N(n)}`;
+    case 'unit': return o ? (e.text ? `${N(n)} ${K('viu a')} ${N(o)} ${esc(e.text)}` : `${N(n)} ${K('ja no se sap a quina porta de')} ${N(o)}`) : null;
+    case 'ptype': return `${N(n)} ${K('ara és:')} ${esc(e.text)}`;
+    case 'floors': return `${N(n)} ${K('pisos i portes:')} ${esc(e.text)}`;
     case 'tag': return `${N(n)} ${K('etiqueta')} <button class="htag" data-act="tag-go" data-t="${esc(e.text)}">#${esc(e.text)}</button>`;
     case 'untag': return `${N(n)} ${K('sense l\'etiqueta')} <s class="gone">#${esc(e.text)}</s>`;
     case 'todo-done': return `${N(n)} ${K('✓ fet:')} <s class="gone"><span class="evt">${esc(e.text)}</span></s>`;
@@ -1134,11 +1137,106 @@ function drawDiary() {
   hydrate(el);
 }
 
+/* ---------- Tipus de lloc ----------
+   Un lloc pot tenir un tipus amb una estructura pròpia. De moment: «escala» (escala de veïns), amb pisos i portes.
+   n.floors = [{ id, name: '2n', doors: ['1a', '2a'] }, …] de dalt a baix; una persona hi viu amb una relació
+   (etiqueta «viu a») que porta link.unit = 'idDelPis|porta'. */
+const PLACE_TYPES = { '': { label: 'Lloc o grup', emoji: '📍' }, escala: { label: 'Escala de veïns', emoji: '🏢' } };
+const isEscala = n => n && !isP(n) && n.type === 'escala';
+const floorsOf = n => n.floors || [];
+function unitName(esc, key) {
+  if (!key) return '';
+  const [fid, d] = key.split('|'), f = floorsOf(esc).find(x => x.id === fid);
+  return f ? f.name + (d ? ' ' + d : '') : '';
+}
+const unitKeys = esc => floorsOf(esc).flatMap(f => (f.doors.length ? f.doors : ['']).map(d => ({ key: f.id + '|' + d, name: f.name + (d ? ' ' + d : '') })));
+// Text editable dels pisos: una línia per pis, de dalt a baix, «Pis: porta, porta»
+const floorsText = n => floorsOf(n).map(f => f.doors.length ? `${f.name}: ${f.doors.join(', ')}` : f.name).join('\n');
+function parseFloors(text, old = []) {
+  const out = [], used = new Set();
+  for (const line of String(text).split('\n')) {
+    const t = line.trim(); if (!t) continue;
+    const i = t.indexOf(':');
+    const name = (i >= 0 ? t.slice(0, i) : t).trim(); if (!name) continue;
+    const doors = i >= 0 ? t.slice(i + 1).split(/[,;]+|\s{2,}/).map(d => d.trim()).filter(Boolean) : [];
+    const prev = old.find(f => norm(f.name) === norm(name) && !used.has(f.id));
+    const id = prev ? prev.id : uid(); used.add(id);
+    out.push({ id, name, doors: [...new Set(doors)] });
+  }
+  return out;
+}
+const FLOORS_TEMPLATE = 'Àtic: 1a, 2a\n4t: 1a, 2a, 3a, 4a\n3r: 1a, 2a, 3a, 4a\n2n: 1a, 2a, 3a, 4a\n1r: 1a, 2a, 3a, 4a\nEntresòl: 1a, 2a\nBaixos: Botiga';
+async function editFloors(n) {
+  const r = await form(`Pisos i portes · ${nameOf(n)}`, [{ name: 't', label: 'Una línia per pis, de dalt a baix: «Pis: porta, porta, …». Un pis sense portes és un sol habitatge.', type: 'textarea',
+    value: floorsText(n) || FLOORS_TEMPLATE }], 'Desa');
+  if (!r) return false;
+  const before = floorsText(n);
+  n.floors = parseFloors(r.t, floorsOf(n));
+  if (floorsText(n) === before) return true;
+  await saveNode(n);
+  const nd = unitKeys(n).length;
+  logAct({ type: 'floors', node: n.id, text: `${n.floors.length} pisos · ${nd} portes` });
+  return true;
+}
+async function setPlaceType(n, type) {
+  const old = n.type || '';
+  if (old === type) return;
+  n.type = type || undefined; if (!type) delete n.type;
+  if (n.emoji === PLACE_TYPES[old].emoji || !n.emoji) n.emoji = PLACE_TYPES[type].emoji;
+  await saveNode(n);
+  logAct({ type: 'ptype', node: n.id, text: PLACE_TYPES[type].label });
+}
+// Posa (o treu) la porta on viu una persona d'una escala
+async function setUnit(link, key) {
+  const esc = S.nodes.get(link.a), other = S.nodes.get(link.b);
+  const [e, p] = isEscala(esc) ? [esc, other] : [other, esc];
+  if ((link.unit || '') === (key || '')) return;
+  if (key) link.unit = key; else delete link.unit;
+  if (key && !link.label.trim()) link.label = 'viu a';
+  await put('links', link); touch(p.id);
+  logAct({ type: 'unit', node: p.id, other: e.id, text: key ? unitName(e, key) : '', link: link.id });
+}
+// Graella de l'escala: cada pis amb les seves portes i qui hi viu
+function escalaSec(n) {
+  const ls = linksOf(n.id).filter(x => isP(x.other));
+  const keys = new Set(unitKeys(n).map(u => u.key));
+  const at = key => ls.filter(x => x.link.unit === key);
+  const loose = ls.filter(x => !keys.has(x.link.unit) && /viu|ve[ïi]|llog|propiet/i.test(x.link.label || ''));
+  const nres = ls.filter(x => keys.has(x.link.unit)).length;
+  const res = x => `<a class="res" href="#/n/${x.other.id}">${avatar(x.other, 'xs')}<span class="ell">${nameHTML(x.other)}</span></a>`;
+  return `<section><h3>Pisos i portes <span>${nres ? `${nres} ${nres === 1 ? 'veí' : 'veïns'}` : ''}</span></h3>
+    ${floorsOf(n).length ? `<div class="bld">${floorsOf(n).map(f => `<div class="flr"><b class="fname">${esc(f.name)}</b><div class="doors">
+      ${(f.doors.length ? f.doors : ['']).map(d => { const key = f.id + '|' + d, rs = at(key); return `<div class="door${rs.length ? '' : ' empty'}">
+        <span class="dname">${esc(d || f.name)}</span>${rs.map(res).join('')}
+        <button class="dadd" data-act="door-add" data-u="${esc(key)}" aria-label="Afegeix qui viu a ${esc(f.name + ' ' + d)}">＋</button></div>`; }).join('')}
+      </div></div>`).join('')}</div>`
+      : '<p class="muted">Encara no has dit quins pisos i portes té.</p>'}
+    ${loose.length ? `<p class="muted loose">Hi viuen, però no saps a quina porta: ${loose.map(x => `<button class="chip" data-act="door-set" data-link="${x.link.id}">${nameHTML(x.other)} → porta?</button>`).join(' ')}</p>` : ''}
+    <button class="btn link" data-act="floors">✎ ${floorsOf(n).length ? 'Edita els pisos i portes' : 'Defineix els pisos i portes'}</button></section>`;
+}
+async function pickUnit(esc, cur) {
+  const us = unitKeys(esc);
+  if (!us.length) { toast('Primer defineix els pisos i portes de l\'escala'); return null; }
+  const k = await sheet(`On viu, a ${nameOf(esc)}?`, [...us.map(u => ({ k: u.key, label: (u.key === cur ? '✓ ' : '') + u.name })), ...(cur ? [{ k: '__none', label: 'No ho sé', danger: true }] : [])]);
+  return k === '__none' ? '' : k;
+}
+
+async function placeTypeMenu(n) {
+  const k = await sheet('Tipus de lloc', Object.entries(PLACE_TYPES).map(([k, t]) => ({ k: k || '__gen', label: `${(n.type || '') === k ? '✓ ' : '　 '}${t.emoji} ${t.label}` })),
+    'Una escala de veïns té pisos i portes, i pots veure qui viu a cada porta.');
+  if (!k) return;
+  const type = k === '__gen' ? '' : k;
+  await setPlaceType(n, type);
+  if (type === 'escala' && !floorsOf(n).length) await editFloors(n);
+  renderNode(n.id);
+}
+
 /* ---------- Fitxa (persona o lloc/grup) ---------- */
 function linkRows(items, placeholder) {
   return items.map(({ link, other }) => `<div class="lrow">${avatar(other, 'sm')}<div class="lmid">
       <a href="#/n/${other.id}" class="ell">${nameHTML(other)}</a>
-      <input class="lbl" data-link="${link.id}" value="${esc(link.label)}" placeholder="${esc(placeholder)}" autocomplete="off"></div>
+      <input class="lbl" data-link="${link.id}" value="${esc(link.label)}" placeholder="${esc(placeholder)}" autocomplete="off">
+      ${isEscala(other) && unitKeys(other).length ? `<select class="unit" data-unit="${link.id}" aria-label="Porta"><option value="">Porta?</option>${unitKeys(other).map(u => `<option value="${esc(u.key)}"${u.key === link.unit ? ' selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : ''}</div>
       <button class="icon-btn sm" data-act="unlink" data-link="${link.id}" aria-label="Treu la relació">✕</button></div>`).join('');
 }
 function fieldsSec(n) {
@@ -1191,7 +1289,7 @@ function nodeText(n) {
   const fs = n.fields.filter(f => f.k.trim() && f.v.trim());
   if (fs.length) L.push('', ...fs.map(f => `${f.k}: ${f.v}`));
   const ls = linksOf(n.id);
-  if (ls.length) L.push('', 'Relacions:', ...ls.map(x => `- ${nameOf(x.other)}${x.link.label ? ` (${x.link.label})` : ''}`));
+  if (ls.length) L.push('', 'Relacions:', ...ls.map(x => `- ${nameOf(x.other)}${x.link.label ? ` (${x.link.label}${x.link.unit ? ' ' + unitName(x.other, x.link.unit) : ''})` : ''}`));
   const es = entriesOf(n.id).filter(e => e.text);
   if (es.length) L.push('', 'Notes:', ...es.map(e => `- ${new Date(e.date).toLocaleDateString('ca')}: ${e.text}`));
   return L.join('\n');
@@ -1218,7 +1316,7 @@ function prepDialog(n) {
     ${bday ? `<p class="prepb">🎂 Aniversari ${bday.inDays === 0 ? '<b>avui!</b>' : bday.inDays === 1 ? 'demà' : `d'aquí ${bday.inDays} dies`}</p>` : ''}
     ${sec('⏰ Pendents', todos.map(e => `<p>${noteHTML(e)}${e.due ? ` <small class="due ${dueCls(e.due)}">${esc(dueLabel(e.due))}</small>` : ''}${e.node !== n.id ? ` <small class="muted">(a ${esc(nameOf(S.nodes.get(e.node)))})</small>` : ''}</p>`).join(''))}
     ${sec('Dades', fs.length ? `<dl>${fs.map(f => `<dt>${esc(f.k)}</dt><dd>${esc(f.v)}</dd>`).join('')}</dl>` : '')}
-    ${sec(P ? 'On és' : 'Relacionat amb', places.map(({ link: l, other }) => `<p>${link(other)}${l.label ? ` <small class="muted">${esc(l.label)}</small>` : ''}</p>`).join(''))}
+    ${sec(P ? 'On és' : 'Relacionat amb', places.map(({ link: l, other }) => `<p>${link(other)}${l.label ? ` <small class="muted">${esc(l.label)}</small>` : ''}${l.unit && unitName(other, l.unit) ? ` <b>${esc(unitName(other, l.unit))}</b>` : ''}</p>`).join(''))}
     ${sec(P ? 'La seva gent' : 'Persones', people.slice(0, 20).map(({ link: l, other }) => `<span class="prepp">${link(other)}${l.label ? ` <small class="muted">${esc(l.label)}</small>` : ''}</span>`).join(''))}
     ${sec('Gent en comú', mates.map(({ g, ps }) => `<p><small class="muted">També a ${esc(nameOf(g))}:</small> ${ps.slice(0, 12).map(link).join(', ')}${ps.length > 12 ? '…' : ''}</p>`).join(''))}
     ${sec('Últimes notes', notes.map(e => `<p><small class="muted">${esc(dayLabel(e.date))}${e.node !== n.id ? ` · a ${esc(nameOf(S.nodes.get(e.node)))}` : ''}</small> ${noteHTML(e)}</p>`).join(''))}
@@ -1267,6 +1365,7 @@ function renderNode(id) {
       <button class="avwrap" data-act="photo" aria-label="Foto">${avatar(n, 'xl')}<span class="cam">📷</span></button>
       <input class="h-name" data-f="name" value="${esc(n.name)}" placeholder="${P ? 'Nom (encara no el sé)' : 'Nom del lloc o grup'}" autocomplete="off">
       <input class="h-alias" data-f="alias" value="${esc(n.alias)}" placeholder="${P ? 'Com el/la reconec: «el de la gorra vermella»' : 'Descripció, on és…'}" autocomplete="off">
+      ${!P && n.type ? `<button class="ptype" data-act="ptype">${PLACE_TYPES[n.type]?.emoji || ''} ${esc(PLACE_TYPES[n.type]?.label || n.type)}</button>` : ''}
       <div class="tags">${tagsOf(n).map(t => `<span class="tag"><button data-act="tag-go" data-t="${esc(t)}">#${esc(t)}</button><button data-act="tag-rm" data-t="${esc(t)}" aria-label="Treu l'etiqueta">✕</button></span>`).join('')}
         <button class="chip" data-act="tag-add">＋ Etiqueta</button></div>
     </section>`;
@@ -1281,7 +1380,7 @@ function renderNode(id) {
          ${linkRows(people, 'Relació: parella, germà, amics, companys…')}
          <button class="btn link" data-act="link" data-kind="person">＋ Relaciona amb una persona</button></section>
        ${notesSec(n)}`
-    : `<section><h3>Persones <span>${people.length || ''}</span></h3>${peopleGrid(people)}<button class="btn link" data-act="link" data-kind="person">＋ Afegeix una persona que ja tens</button></section>
+    : `${isEscala(n) ? escalaSec(n) : ''}<section><h3>Persones <span>${people.length || ''}</span></h3>${peopleGrid(people)}<button class="btn link" data-act="link" data-kind="person">＋ Afegeix una persona que ja tens</button></section>
        ${notesSec(n)}${fieldsSec(n)}${groupsSec}`;
 
   app.innerHTML = `<header class="bar"><button class="icon-btn" data-act="back" aria-label="Enrere">${ICON.back}</button>
@@ -1388,6 +1487,24 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'prep': return n && prepDialog(n);
+    case 'ptype': return placeTypeMenu(n);
+    case 'floors': if (await editFloors(n)) renderNode(n.id); return;
+    case 'door-add': {
+      const r = await pick({ title: `Qui viu a ${unitName(n, t.dataset.u)}?`, kind: 'person', createLabel: 'Persona nova' });
+      if (!r) return;
+      const p = r.create !== undefined ? createNode('person', nameOrAlias(r.create || '')) : r;
+      let l = linksOf(n.id).find(x => x.other.id === p.id)?.link;
+      if (!l) { addLink(p.id, n.id, 'viu a'); l = linksOf(n.id).find(x => x.other.id === p.id)?.link; }
+      if (l) await setUnit(l, t.dataset.u);
+      renderNode(n.id);
+      break;
+    }
+    case 'door-set': {
+      const l = S.links.get(t.dataset.link); if (!l) return;
+      const k = await pickUnit(n, l.unit); if (k === null || k === undefined) return;
+      await setUnit(l, k); renderNode(n.id);
+      break;
+    }
     case 'mic': return dictate($('#' + t.dataset.for), t);
     case 'note-todo': {
       const ta = $('#note'), text = ta.value.trim();
@@ -1443,9 +1560,14 @@ document.addEventListener('click', async e => {
     }
     case 'photo': return photoMenu(n);
     case 'node-menu': {
-      const k = await sheet(nameOf(n), [{ k: 'text', label: '⧉ Copia la fitxa com a text' }, { k: 'merge', label: '⇄ És la mateixa que una altra fitxa…' },
+      const k = await sheet(nameOf(n), [{ k: 'text', label: '⧉ Copia la fitxa com a text' },
+        ...(isP(n) ? [] : [{ k: 'ptype', label: `🏷 Tipus: ${PLACE_TYPES[n.type || '']?.label}` }]),
+        ...(isEscala(n) ? [{ k: 'floors', label: '🏢 Pisos i portes…' }] : []),
+        { k: 'merge', label: '⇄ És la mateixa que una altra fitxa…' },
         { k: 'del', label: `Elimina ${isP(n) ? 'aquesta persona' : 'aquest lloc/grup'}`, danger: true }]);
       if (k === 'text') return shareNode(n);
+      if (k === 'ptype') return placeTypeMenu(n);
+      if (k === 'floors') { if (await editFloors(n)) renderNode(n.id); return; }
       if (k === 'merge') {
         const other = await pick({ title: `Fusiona «${nameOf(n)}» amb…`, kind: n.kind, exclude: new Set([n.id]) });
         if (!other?.id) return;
@@ -1531,6 +1653,7 @@ document.addEventListener('focusin', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target, n = curId && S.nodes.get(curId);
+  if (el.dataset.unit && n) { const l = S.links.get(el.dataset.unit); if (l) setUnit(l, el.value).then(() => renderNode(n.id)); return; }
   if (!n || dlg.contains(el) || !('orig' in el.dataset)) return;
   const val = el.value.trim(), old = el.dataset.orig.trim();
   el.dataset.orig = el.value;
