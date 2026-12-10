@@ -359,3 +359,46 @@ html { scrollbar-gutter: stable; }
 .cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 6px var(--acc); margin: 0 8px; flex: none; }
 .cdot.busy { animation: pulse 1s ease-in-out infinite; }
 .cdot.err { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
+
+/* ---------- Diaris ---------- */
+.shelf { padding-top: 8px; }
+.shelf-h { font: 400 11px var(--f-mono); text-transform: uppercase; letter-spacing: .24em; color: var(--acc); margin: 18px 0 10px; display: flex; gap: 10px; align-items: center; }
+.shelf-h::before { content: "//"; opacity: .6; letter-spacing: 0; }
+.shelf-h::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--line), transparent); }
+.books { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+.book { --cv: var(--acc); position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 190px; padding: 16px 12px 12px 22px;
+  border-radius: 3px 8px 8px 3px; text-align: left; overflow: hidden;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--cv) 26%, var(--card)), color-mix(in srgb, var(--cv) 10%, var(--card)));
+  border: 1px solid color-mix(in srgb, var(--cv) 55%, transparent); box-shadow: 0 0 18px color-mix(in srgb, var(--cv) 14%, transparent); }
+.book:hover { border-color: var(--cv); }
+.bspine { position: absolute; left: 0; top: 0; bottom: 0; width: 10px; background: var(--cv); opacity: .85; }
+.bspine::after { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--cv) 50%, transparent); }
+.book b { font-size: 17px; line-height: 1.25; color: var(--fg); overflow-wrap: anywhere; }
+.book small { font: 400 11px/1.4 var(--f-mono); color: var(--muted); letter-spacing: .04em; }
+.book .bcount { color: var(--cv); }
+.book .bmeta { margin-top: auto; }
+.bnew { position: absolute; top: 8px; right: 8px; font: 400 10px var(--f-mono); font-style: normal; text-transform: uppercase; letter-spacing: .12em;
+  background: var(--cv); color: var(--bg); padding: 2px 6px; border-radius: 2px; }
+.book.new { align-items: center; justify-content: center; border-style: dashed; background: transparent; box-shadow: none; padding: 12px; color: var(--acc); }
+.book.new span { font-size: 34px; font-weight: 200; }
+.book.new b { color: var(--acc); font-size: 14px; }
+.shelf-tip { margin-top: 22px; font-size: 14px; }
+.shelf-tip .btn { padding: 0; font-size: 14px; text-transform: none; letter-spacing: 0; }
+.dtitle { --cv: var(--acc); font: 400 17px var(--f-disp) !important; letter-spacing: .06em !important; text-transform: none !important; margin: 0 !important;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bar h1.dtitle::before { content: "▮"; color: var(--cv); text-shadow: 0 0 6px var(--cv); animation: none; }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; margin-top: -4px; }
+.sw { --cv: #fff; width: 34px; height: 34px; border-radius: 3px; background: var(--cv); border: 2px solid transparent; outline: 1px solid var(--line); }
+.sw.on { border-color: var(--bg); outline: 2px solid var(--fg); }
+.share .plist { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow: auto; }
+.prow { display: flex; align-items: center; gap: 6px; }
+.prow select { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: var(--r); padding: 7px 6px; font: inherit; font-size: 13px; }
+.prow.add input { flex: 1; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--fg); outline: none; }
+.prow.add .btn { padding: 9px 10px; }
+.share p { margin: 0; font-size: 13px; }
+.roband { margin: 0 auto; max-width: 688px; width: 100%; font: 400 11px var(--f-mono); letter-spacing: .1em; text-transform: uppercase;
+  color: var(--warn); border: 1px dashed color-mix(in srgb, var(--warn) 50%, transparent); padding: 6px 10px; border-radius: var(--r); }
+/* només lectura: fora tot el que edita */
+.ro main input, .ro main textarea { pointer-events: none; }
+.ro .chips, .ro [data-act="fdel"], .ro [data-act="unlink"], .ro [data-act="e-edit"], .ro [data-act="e-del"], .ro .composer,
+.ro .avwrap .cam, .ro [data-act="link"], .ro .pcell.add, .ro [data-act="node-menu"], .ro [data-gs="expand"] { display: none !important; }

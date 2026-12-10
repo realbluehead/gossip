@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '1.2.0';
+const VERSION = '2.0.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -32,15 +32,19 @@ const ICON = {
 };
 
 /* ---------- Base de dades ---------- */
-let db, needBackfill = false;
+let db, needBackfill = false, wipedV3 = false;
 function openDB() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open('gossip', 2);
+    const r = indexedDB.open('gossip', 3);
     r.onupgradeneeded = e => {
-      // v2: «log», el diari d'accions. Si ja hi havia dades, es reconstrueix a partir d'elles.
-      if (e.oldVersion > 0 && !r.result.objectStoreNames.contains('log')) needBackfill = true;
-      for (const s of ['nodes', 'entries', 'links', 'blobs', 'log'])
+      // v2: «log», el diari d'accions. v3: «diaries»; cada element porta el camp «diary».
+      // En passar a v3 les dades d'abans (sense diari) s'esborren, com va decidir l'usuari.
+      for (const s of ['nodes', 'entries', 'links', 'blobs', 'log', 'diaries'])
         if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s, { keyPath: 'id' });
+      if (e.oldVersion > 0 && e.oldVersion < 3) {
+        for (const s of ['nodes', 'entries', 'links', 'blobs', 'log']) e.target.transaction.objectStore(s).clear();
+        wipedV3 = true;
+      }
     };
     r.onsuccess = () => {
       const d = r.result;
@@ -84,39 +88,77 @@ addEventListener('unhandledrejection', e => {
 // put/del: local + apuntat a la cua per pujar al núvol si hi ha la sessió iniciada.
 const rawPut = (s, v) => tx(s, 'readwrite', st => st.put(v));
 const rawDel = (s, id) => tx(s, 'readwrite', st => st.delete(id));
-const put = (s, v) => { v._ts = now(); return rawPut(s, v).then(r => { enqueue(s, v.id); return r; }); };
-const del = (s, id) => rawDel(s, id).then(r => { enqueue(s, id); return r; });
+function put(s, v) {
+  if (s !== 'diaries') {
+    v.diary ||= curDiary;
+    if (!canEdit(v.diary)) { roToast(); return Promise.resolve(); }
+  }
+  v._ts = now();
+  return rawPut(s, v).then(r => { enqueue(s, v.id, s === 'diaries' ? v.id : v.diary); return r; });
+}
+function del(s, id, diary = curDiary) {
+  if (s !== 'diaries' && !canEdit(diary)) { roToast(); return Promise.resolve(); }
+  return rawDel(s, id).then(r => { enqueue(s, id, s === 'diaries' ? id : diary); return r; });
+}
+let roT = 0;
+function roToast() { if (now() - roT > 3000) { roT = now(); toast('Aquest diari és només de lectura'); } }
 
 /* ---------- Cua de sincronització ---------- */
 const syncOn = () => !!lsGet('syncUid');
 const syncQueue = () => { try { return JSON.parse(lsGet('syncq') || '{}'); } catch { return {}; } };
-function enqueue(store, id) {
+// Cua: clau «magatzem|id» → { m: marca, d: diari }. La marca evita treure un canvi més nou que el que s'ha pujat.
+function enqueue(store, id, diary) {
   if (!syncOn()) return;
-  const q = syncQueue(); q[store + '|' + id] = now() + Math.random(); lsSet('syncq', JSON.stringify(q));
+  const q = syncQueue(); q[store + '|' + id] = { m: now() + Math.random(), d: diary }; lsSet('syncq', JSON.stringify(q));
   cloud?.flushSoon();
 }
 function dequeue(key, mark) {
   const q = syncQueue();
-  if (q[key] === mark) { delete q[key]; lsSet('syncq', JSON.stringify(q)); }
+  if (q[key]?.m === mark) { delete q[key]; lsSet('syncq', JSON.stringify(q)); }
 }
 const getAll = s => tx(s, 'readonly', st => st.getAll());
 const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
 
 // Estat en memòria (les fotos es carreguen sota demanda)
-const S = { nodes: new Map(), entries: new Map(), links: new Map(), log: new Map() };
+// S.diaries té tots els diaris; la resta només els elements del diari obert (curDiary).
+const S = { nodes: new Map(), entries: new Map(), links: new Map(), log: new Map(), diaries: new Map() };
+const CONTENT = ['nodes', 'entries', 'links', 'log'];
+let curDiary = lsGet('curDiary') || null;
 async function loadAll() {
-  for (const k of ['nodes', 'entries', 'links', 'log']) {
+  S.diaries.clear();
+  (await getAll('diaries')).forEach(x => S.diaries.set(x.id, x));
+  if (curDiary && !S.diaries.has(curDiary)) curDiary = null;
+  for (const k of CONTENT) {
     S[k].clear();
-    (await getAll(k)).forEach(x => S[k].set(x.id, x));
+    if (curDiary) (await getAll(k)).forEach(x => { if (x.diary === curDiary) S[k].set(x.id, x); });
   }
 }
+async function openDiary(id) {
+  if (id === curDiary) return;
+  flush();
+  curDiary = id; lsSet('curDiary', id || '');
+  pos.clear(); G.shown.clear(); G.open.clear(); G.sel = null; qActor = null; diaryLimit = 100;
+  await loadAll();
+}
+const diaryHash = () => curDiary ? '#/d/' + curDiary : '#/';
+const onDiaryHome = () => lastRoute.startsWith('/d/');
+// Rol sobre un diari: own (meu o local), edit, read
+let myUid = lsGet('meUid') || lsGet('syncUid'), myEmail = (lsGet('syncEmail') || '').toLowerCase();
+function roleOf(d) {
+  if (!d) return 'read';
+  if (!d.owner || d.owner === myUid) return 'own';
+  if ((d.editors || []).includes(myEmail)) return 'edit';
+  return 'read';
+}
+const canEdit = id => roleOf(S.diaries.get(id)) !== 'read';
+const readOnly = () => !!curDiary && !canEdit(curDiary);
 
 /* ---------- Diari d'accions ----------
    Cada acció: {id, date, type: create|note|field|link|rename, node, other?, text?, k?, v?, entry?, photo?, old?} */
 function logAct(ev) {
   const e = { id: uid(), date: now(), ...ev };
   S.log.set(e.id, e); put('log', e);
-  if (lastRoute === '/') drawDiary();
+  if (onDiaryHome()) drawDiary();
   return e;
 }
 // Reconstrueix el diari a partir de dades que no en tenien (versió antiga o còpia antiga)
@@ -357,12 +399,14 @@ const FIELD_RE = /^([^:\n]{1,30}):\s*(.*)$/s;
 function renderHome() {
   app.innerHTML = `
     <header class="bar home">
-      <div class="brow"><h1>Gossip</h1><div class="sp"></div>
+      <div class="brow"><a class="icon-btn" href="#/" aria-label="Tots els diaris">${ICON.back}</a>
+        <h1 class="dtitle grow" id="dtitle"></h1>
         <span id="cdot" class="cdot" hidden></span>
         <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
-        <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></div>
-      <form class="qline" id="qf" autocomplete="off">
+        <button class="icon-btn" data-act="dmenu" aria-label="Opcions del diari">${ICON.more}</button></div>
+      ${readOnly() ? `<p class="roband">Només lectura · diari de ${esc(S.diaries.get(curDiary)?.ownerEmail || 'una altra persona')}</p>` : ''}
+      <form class="qline" id="qf" autocomplete="off"${readOnly() ? ' hidden' : ''}>
         <div class="qactor" id="qactor"></div>
         <input id="qt" class="qtext" enterkeyhint="send" placeholder="Què n'has sabut?" aria-label="Què n'has sabut">
         <button class="qsend" aria-label="Afegeix">${ICON.send}</button>
@@ -371,6 +415,7 @@ function renderHome() {
     </header>
     <main class="diary" id="diary"></main>
     <footer class="foot"><button data-act="about">Gossip v${VERSION}</button></footer>`;
+  drawDiaryHead();
   drawActor();
   drawDiary();
   drawCloudDot();
@@ -677,6 +722,7 @@ function evHTML(e) {
 function drawDiary() {
   const el = $('#diary'); if (!el) return;
   const evs = [...S.log.values()].filter(e => S.nodes.has(e.node) || e.type === 'delete').sort((a, b) => b.date - a.date);
+  if (!evs.length && readOnly()) { el.innerHTML = `<div class="empty"><b>Aquest diari encara és buit</b>Quan qui el porta hi apunti coses, les veuràs aquí.</div>`; return; }
   if (!evs.length) {
     el.innerHTML = `<div class="empty"><b>El teu diari és buit</b>
       Escriu a dalt de qui parles («el del bigoti», «Bar Manolo»…) i prem Intro: si no existeix, es crea.
@@ -730,7 +776,7 @@ function notesSec(n) {
 let curId = null;
 function renderNode(id) {
   const n = S.nodes.get(id);
-  if (!n) { location.replace('#/'); return; }
+  if (!n) { location.replace(diaryHash()); return; }
   curId = id; lsSet('lastNode', id);
   const P = isP(n);
   const ls = linksOf(id);
@@ -772,7 +818,7 @@ function renderNode(id) {
 
 /* ---------- Accions ---------- */
 let inApp = false;
-function goBack() { if (inApp) history.back(); else location.hash = '#/'; }
+function goBack() { if (inApp) history.back(); else location.hash = lastRoute.startsWith('/d/') ? '#/' : diaryHash(); }
 
 document.addEventListener('click', async e => {
   const t = e.target.closest('[data-act]');
@@ -781,6 +827,9 @@ document.addEventListener('click', async e => {
   switch (t.dataset.act) {
     case 'back': goBack(); break;
     case 'menu': return mainMenu();
+    case 'dmenu': return diaryMenu();
+    case 'new-diary': return newDiary();
+    case 'cloud': return cloudMenu();
     case 'about': return aboutMenu();
     case 'theme': {
       // alterna clar / fosc (el mode automàtic continua al menú ⋯)
@@ -980,14 +1029,15 @@ function b64ToAb(s) { const bin = atob(s); const b = new Uint8Array(bin.length);
 
 async function exportAll() {
   flush();
-  const blobs = await getAll('blobs');
+  const blobs = (await getAll('blobs')).filter(b => b.diary === curDiary);
   const data = {
-    app: 'gossip', v: 1, exported: new Date().toISOString(),
+    app: 'gossip', v: 2, exported: new Date().toISOString(), diary: S.diaries.get(curDiary)?.name,
     nodes: [...S.nodes.values()], entries: [...S.entries.values()], links: [...S.links.values()],
     log: [...S.log.values()],
     blobs: blobs.map(b => ({ id: b.id, type: b.type, data: abToB64(b.data) })),
   };
-  const file = new File([JSON.stringify(data)], `gossip-${toDateInput(now())}.json`, { type: 'application/json' });
+  const slug = norm(S.diaries.get(curDiary)?.name || 'diari').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const file = new File([JSON.stringify(data)], `gossip-${slug}-${toDateInput(now())}.json`, { type: 'application/json' });
   lsSet('lastExport', String(now()));
   if (navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file], title: 'Còpia de Gossip' }); return; }
@@ -1003,12 +1053,12 @@ async function importAll() {
   try { data = JSON.parse(await f.text()); } catch { return toast('Aquest fitxer no és una còpia vàlida'); }
   if (data?.app !== 'gossip') return toast('Aquest fitxer no és una còpia de Gossip');
   const ok = await confirmDlg('Importar la còpia?',
-    `${data.nodes.length} fitxes, ${data.entries.length} notes. Es combinen amb les que ja tens; si una fitxa ja existeix, es substitueix per la de la còpia.`, 'Importa');
+    `${data.nodes.length} fitxes, ${data.entries.length} notes a «${esc(S.diaries.get(curDiary)?.name)}». Es combinen amb les que ja hi ha; si una fitxa ja existeix, es substitueix per la de la còpia.`, 'Importa');
   if (!ok) return;
-  for (const b of data.blobs) await put('blobs', { id: b.id, type: b.type, data: b64ToAb(b.data) });
-  for (const k of ['nodes', 'entries', 'links']) for (const x of data[k]) await put(k, x);
+  for (const b of data.blobs) await put('blobs', { id: b.id, type: b.type, data: b64ToAb(b.data), diary: curDiary });
+  for (const k of ['nodes', 'entries', 'links']) for (const x of data[k]) await put(k, { ...x, diary: curDiary });
   const fresh = (arr, map) => arr.filter(x => !map.has(x.id));
-  for (const x of data.log || backfillEvents(fresh(data.nodes, S.nodes), fresh(data.entries, S.entries), fresh(data.links, S.links))) await put('log', x);
+  for (const x of data.log || backfillEvents(fresh(data.nodes, S.nodes), fresh(data.entries, S.entries), fresh(data.links, S.links))) await put('log', { ...x, diary: curDiary });
   await loadAll();
   toast('Còpia importada');
   route();
@@ -1039,8 +1089,6 @@ async function mainMenu() {
   const note = `${syncOn() ? 'Tot es desa en aquest dispositiu i al teu núvol de Google.' : 'Les dades només es guarden en aquest dispositiu i navegador. Fes còpies de tant en tant per no perdre-les.'}
     <br>Última còpia: <b>${last ? DF.format(last) : 'mai'}</b>`;
   const k = await sheet('Gossip', [
-    { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
-    { k: 'imp', label: '⬇︎ Importa una còpia' },
     { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
     ...(window.FIREBASE_CONFIG ? [{ k: 'cloud', label: syncOn() ? `☁ Núvol: ${esc(cloud?.state.user?.email || 'connectant…')}` : '☁ Inicia sessió amb Google i desa al núvol' }] : []),
     { k: 'about', label: `ⓘ Quant a Gossip · v${VERSION}` },
@@ -1055,19 +1103,19 @@ async function mainMenu() {
 
 // Esborra totes les fitxes, notes, fotos, relacions i el diari d'aquest dispositiu (amb doble confirmació)
 async function resetAll() {
-  const total = S.nodes.size;
   const k = await sheet('Esborrar totes les dades?',
     [{ k: 'exp', label: '⬆︎ Primer fes una còpia de seguretat' }, { k: 'ok', label: 'Continua i esborra-ho tot', danger: true }],
-    `S'esborraran les ${total} fitxes amb totes les notes, fotos, relacions i el diari${syncOn() ? ', també del núvol i dels altres dispositius connectats' : ''}. No es pot desfer.`);
+    `S'esborraran tots els diaris d'aquest dispositiu (${S.diaries.size}) amb totes les fitxes, notes, fotos i relacions${syncOn() ? '. Els teus diaris també s\'esborraran del núvol' : ''}. No es pot desfer.`);
   if (k === 'exp') return exportAll();
   if (k !== 'ok') return;
   const r = await form('Confirma el reset', [{ name: 'w', label: 'Escriu ESBORRA per confirmar' }]);
   if (!r) return;
   if (r.w.trim().toUpperCase() !== 'ESBORRA') return toast('No s\'ha esborrat res');
   // amb el núvol actiu, cada element esborrat s'hi marca com a esborrat (així es propaga als altres dispositius)
-  if (syncOn()) for (const st of ['nodes', 'entries', 'links', 'blobs', 'log'])
-    for (const id of await tx(st, 'readonly', o => o.getAllKeys())) enqueue(st, id);
-  for (const st of ['nodes', 'entries', 'links', 'blobs', 'log']) await tx(st, 'readwrite', o => o.clear());
+  const own = [...S.diaries.values()].filter(d => roleOf(d) === 'own').map(d => d.id);
+  for (const st of ['nodes', 'entries', 'links', 'blobs', 'log', 'diaries']) await tx(st, 'readwrite', o => o.clear());
+  if (syncOn()) for (const id of own) enqueue('diaries', id, id); // al núvol, els meus diaris queden esborrats
+  curDiary = null; lsSet('curDiary', '');
   for (const m of Object.values(S)) m.clear();
   pos.clear(); G.shown.clear(); G.open.clear(); G.sel = null; qActor = null;
   try { localStorage.removeItem('lastNode'); } catch {}
@@ -1084,12 +1132,24 @@ function startCloud() {
       config: window.FIREBASE_CONFIG, S, getAll, getOne, rawPut, rawDel, toast,
       queue: syncQueue, enqueue, dequeue, queued: (s, id) => (s + '|' + id) in syncQueue(),
       forgetBlob: id => { const u = urlCache.get(id); if (u) URL.revokeObjectURL(u); urlCache.delete(id); },
-      changed: onRemoteChange,
+      changed: onRemoteChange, cur: () => curDiary, canEdit, followed, hidden: id => hiddenDiaries().includes(id),
+      dropDiaryLocal, claim: claimDiaries,
     });
     cloud = m;
     m.onState(drawCloudDot);
     return m;
   }).catch(e => { cloudLoading = null; console.warn('Núvol no disponible', e); toast('No s\'ha pogut connectar amb el núvol'); return null; });
+}
+// En iniciar sessió: qui sóc, i els diaris locals sense propietari passen a ser meus (i es pugen amb tot el contingut)
+async function claimDiaries(uidv, email) {
+  myUid = uidv; myEmail = email; lsSet('syncUid', uidv); lsSet('meUid', uidv); lsSet('syncEmail', email);
+  for (const d of [...S.diaries.values()]) {
+    if (d.owner) continue;
+    d.owner = uidv; d.ownerEmail = email;
+    await put('diaries', d);
+    for (const st of ['nodes', 'entries', 'links', 'log', 'blobs'])
+      for (const x of await getAll(st)) if (x.diary === d.id) enqueue(st, x.id, d.id);
+  }  onRemoteChange();
 }
 // Canvis arribats d'un altre dispositiu: es redibuixa sense molestar si estàs escrivint
 let remoteT = 0;
@@ -1097,9 +1157,10 @@ function onRemoteChange() {
   clearTimeout(remoteT);
   remoteT = setTimeout(() => {
     const a = document.activeElement;
-    if (dlg.open || (a && /INPUT|TEXTAREA/.test(a.tagName) && lastRoute !== '/')) return onRemoteChange();
-    if (lastRoute === '/') drawDiary();
-    else if (curId) S.nodes.has(curId) ? renderNode(curId) : (location.hash = '#/');
+    if (dlg.open || (a && /INPUT|TEXTAREA/.test(a.tagName) && !onDiaryHome())) return onRemoteChange();
+    if (lastRoute === '/') renderDiaries();
+    else if (onDiaryHome()) { if (S.diaries.has(curDiary)) { drawDiary(); drawDiaryHead(); } else location.hash = '#/'; }
+    else if (curId) S.nodes.has(curId) ? renderNode(curId) : (location.hash = diaryHash());
   }, 400);
 }
 // Punt d'estat a la capçalera: verd = sincronitzat, parpelleja = pujant, vermell = error
@@ -1126,6 +1187,201 @@ async function cloudMenu() {
   if (k === 'out') {
     if (!(await confirmDlg('Tancar la sessió?', `Les dades es queden en aquest dispositiu, però els canvis nous ja no es desaran al núvol.${n ? ` <b>Hi ha ${n} canvis que encara no s'han pujat i es perdran del núvol.</b>` : ''}`, 'Tanca la sessió'))) return;
     await m.signOut(); drawCloudDot(); toast('Sessió tancada');
+  }
+}
+
+/* ---------- Diaris ---------- */
+const COVERS = ['#6dffd6', '#ffb547', '#ff6b8b', '#7aa8ff', '#c08bff', '#9be36d', '#ff8a4c', '#d9d9d9'];
+const followed = () => { try { return JSON.parse(lsGet('followed') || '[]'); } catch { return []; } };
+const hiddenDiaries = () => { try { return JSON.parse(lsGet('hiddenDiaries') || '[]'); } catch { return []; } };
+function drawDiaryHead() {
+  const d = S.diaries.get(curDiary), el = $('#dtitle'); if (!el || !d) return;
+  el.textContent = d.name; el.style.setProperty('--cv', d.color);
+  document.title = d.name + ' · Gossip';
+}
+function diaryBadge(d) {
+  const r = roleOf(d), n = (d.editors?.length || 0) + (d.readers?.length || 0);
+  if (r !== 'own') return `De ${esc(d.ownerEmail || '?')} · ${r === 'edit' ? 'pots editar' : 'només lectura'}`;
+  return [d.public && 'públic', n && `compartit amb ${n}`, !syncOn() && 'només en aquest dispositiu'].filter(Boolean).join(' · ') || 'privat';
+}
+async function renderDiaries() {
+  curId = null; document.title = 'Gossip';
+  const all = [...S.diaries.values()].sort((a, b) => (a.created || 0) - (b.created || 0));
+  const mine = all.filter(d => roleOf(d) === 'own'), shared = all.filter(d => roleOf(d) !== 'own');
+  const book = d => `<a class="book" href="#/d/${d.id}" style="--cv:${esc(d.color || COVERS[0])}">
+      <span class="bspine"></span><b>${esc(d.name)}</b><small class="bcount" data-d="${d.id}">&nbsp;</small>
+      <small class="bmeta">${diaryBadge(d)}</small>${roleOf(d) !== 'own' && !lsGet('seen:' + d.id) ? '<i class="bnew">Nou</i>' : ''}</a>`;
+  app.innerHTML = `<header class="bar home"><div class="brow"><h1>Gossip</h1><div class="sp"></div>
+        <span id="cdot" class="cdot" hidden></span>
+        <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
+        <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></div></header>
+    <main class="shelf">
+      ${all.length ? '' : `<div class="empty"><b>Encara no tens cap diari</b>Crea'n un per començar a apuntar gent i llocs.
+        Cada diari té les seves pròpies fitxes i el pots compartir.</div>`}
+      <h3 class="shelf-h">Els meus diaris</h3>
+      <div class="books">${mine.map(book).join('')}<button class="book new" data-act="new-diary"><span>＋</span><b>Nou diari</b></button></div>
+      ${shared.length ? `<h3 class="shelf-h">Compartits amb tu</h3><div class="books">${shared.map(book).join('')}</div>` : ''}
+      ${window.FIREBASE_CONFIG && !syncOn() ? `<p class="muted shelf-tip">Per compartir diaris o veure els que t'han compartit,
+        <button class="btn link" data-act="cloud">inicia sessió amb Google</button>.</p>` : ''}
+    </main>
+    <footer class="foot"><button data-act="about">Gossip v${VERSION}</button></footer>`;
+  drawCloudDot();
+  // quantes fitxes té cada diari
+  const count = new Map();
+  for (const n of await getAll('nodes')) count.set(n.diary, (count.get(n.diary) || 0) + 1);
+  $$('.bcount').forEach(el => { const c = count.get(el.dataset.d) || 0; el.textContent = c ? `${c} ${c === 1 ? 'fitxa' : 'fitxes'}` : 'buit'; });
+}
+async function diaryForm(d) {
+  resetDlg();
+  let color = d?.color || COVERS[Math.floor(Math.random() * COVERS.length)];
+  dlg.innerHTML = `<form class="dform" method="dialog"><h3>${d ? 'Diari' : 'Nou diari'}</h3>
+    <label>Nom<input name="name" required maxlength="60" value="${esc(d?.name || '')}" placeholder="El bar, la feina, el veïnat…"></label>
+    <label>Color de la coberta</label>
+    <div class="swatches">${COVERS.map(c => `<button type="button" class="sw${c === color ? ' on' : ''}" data-c="${c}" style="--cv:${c}" aria-label="Color ${c}"></button>`).join('')}</div>
+    <div class="actions"><button class="btn primary" value="ok">${d ? 'Desa' : 'Crea'}</button><button class="btn ghost" value="" formnovalidate>Cancel·la</button></div></form>`;
+  dlg.onclick = e => {
+    const b = e.target.closest('.sw'); if (!b) return;
+    color = b.dataset.c; $$('.sw', dlg).forEach(x => x.classList.toggle('on', x === b));
+  };
+  dlg.showModal(); setTimeout(() => $('input', dlg).focus(), 50);
+  const ok = await new Promise(r => { dlg.onclose = () => r(dlg.returnValue === 'ok'); });
+  const name = $('input', dlg)?.value.trim();
+  if (!ok || !name) return null;
+  return { name, color };
+}
+async function newDiary() {
+  const r = await diaryForm(null); if (!r) return;
+  const d = { id: uid(), name: r.name, color: r.color, owner: myUid || null, ownerEmail: myEmail || '', public: false,
+    editors: [], readers: [], created: now() };
+  S.diaries.set(d.id, d); await put('diaries', d);
+  location.hash = '#/d/' + d.id;
+}
+async function diaryMenu() {
+  const d = S.diaries.get(curDiary); if (!d) return;
+  const r = roleOf(d), cloudOk = !!window.FIREBASE_CONFIG;
+  const opts = r === 'own' ? [
+    { k: 'edit', label: '✎ Nom i color' },
+    ...(cloudOk ? [{ k: 'share', label: `👥 Comparteix${(d.editors.length + d.readers.length) ? ` (${d.editors.length + d.readers.length})` : ''}` },
+      { k: 'public', label: d.public ? '🌐 Públic: sí · fes-lo privat' : '🔒 Privat · fes-lo públic' },
+      ...(d.public ? [{ k: 'link', label: '🔗 Comparteix l\'enllaç' }] : [])] : []),
+    { k: 'exp', label: '⬆︎ Exporta una còpia del diari' },
+    { k: 'imp', label: '⬇︎ Importa una còpia en aquest diari' },
+    { k: 'del', label: 'Elimina el diari', danger: true },
+  ] : [
+    { k: 'exp', label: '⬆︎ Exporta una còpia del diari' },
+    ...(r === 'edit' ? [{ k: 'imp', label: '⬇︎ Importa una còpia en aquest diari' }] : []),
+    { k: 'leave', label: 'Treu-lo de la meva llista', danger: true },
+  ];
+  const k = await sheet(d.name, opts, diaryBadge(d));
+  if (k === 'edit') { const x = await diaryForm(d); if (x) { Object.assign(d, x); await put('diaries', d); drawDiaryHead(); } }
+  if (k === 'share') shareDialog(d);
+  if (k === 'public') {
+    if (!(await needCloud())) return;
+    d.public = !d.public; await put('diaries', d);
+    toast(d.public ? 'Ara qualsevol amb l\'enllaç (i sessió de Google) el pot llegir' : 'Ara és privat');
+    if (d.public) shareLink(d);
+  }
+  if (k === 'link') shareLink(d);
+  if (k === 'exp') exportAll();
+  if (k === 'imp') importAll();
+  if (k === 'del') deleteDiary(d);
+  if (k === 'leave') leaveDiary(d);
+}
+async function needCloud() {
+  if (syncOn() && cloud?.state.user) return true;
+  toast('Primer inicia sessió amb Google');
+  await cloudMenu();
+  return false;
+}
+async function shareLink(d) {
+  const url = location.origin + location.pathname + '#/d/' + d.id;
+  if (navigator.share) { try { await navigator.share({ title: d.name, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(url); toast('Enllaç copiat'); } catch { prompt('Enllaç del diari', url); }
+}
+async function shareDialog(d) {
+  if (!(await needCloud())) return;
+  const people = [...d.editors.map(e => ({ e, r: 'edit' })), ...d.readers.map(e => ({ e, r: 'read' }))];
+  const draw = () => `<div class="dform share"><div class="row"><h3 class="grow">Comparteix «${esc(d.name)}»</h3>
+      <button class="icon-btn sm" data-k="close" aria-label="Tanca">✕</button></div>
+    <p class="muted">Les persones convidades el veuran a «Compartits amb tu» quan iniciïn sessió a Gossip amb aquest correu de Google.</p>
+    <div class="plist">${people.length ? people.map((p, i) => `<div class="prow"><span class="grow ell">${esc(p.e)}</span>
+        <select data-i="${i}"><option value="edit"${p.r === 'edit' ? ' selected' : ''}>Pot editar</option><option value="read"${p.r === 'read' ? ' selected' : ''}>Només llegir</option></select>
+        <button class="icon-btn sm" data-rm="${i}" aria-label="Treu">✕</button></div>`).join('') : '<p class="muted">Encara no l\'has compartit amb ningú.</p>'}</div>
+    <form class="prow add" id="shf"><input type="email" required placeholder="correu@gmail.com" autocomplete="off">
+      <select><option value="edit">Pot editar</option><option value="read">Només llegir</option></select>
+      <button class="btn primary">Convida</button></form></div>`;
+  resetDlg();
+  const save = async () => {
+    d.editors = people.filter(p => p.r === 'edit').map(p => p.e);
+    d.readers = people.filter(p => p.r === 'read').map(p => p.e);
+    await put('diaries', d);
+  };
+  const paint = () => {
+    dlg.innerHTML = draw();
+    $('#shf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const em = $('#shf input', dlg).value.trim().toLowerCase(), r = $('#shf select', dlg).value;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return toast('Aquest correu no sembla vàlid');
+      if (em === myEmail) return toast('Aquest ets tu');
+      const ex = people.find(p => p.e === em);
+      if (ex) ex.r = r; else people.push({ e: em, r });
+      await save(); paint(); toast('Convidat: ' + em);
+    };
+  };
+  dlg.onclick = async e => {
+    if (e.target === dlg || e.target.closest('[data-k="close"]')) return dlg.close();
+    const rm = e.target.closest('[data-rm]');
+    if (rm) { people.splice(+rm.dataset.rm, 1); await save(); paint(); }
+  };
+  dlg.onchange = async e => {
+    const sel = e.target.closest('select[data-i]'); if (!sel) return;
+    people[+sel.dataset.i].r = sel.value; await save();
+  };
+  paint(); dlg.showModal();
+}
+// Esborra del dispositiu un diari i tot el seu contingut (sense tocar el núvol)
+async function dropDiaryLocal(id) {
+  for (const st of ['nodes', 'entries', 'links', 'log', 'blobs'])
+    for (const x of await getAll(st)) if (x.diary === id) await rawDel(st, x.id);
+  await rawDel('diaries', id);
+  S.diaries.delete(id);
+  if (curDiary === id) { await openDiary(null); if (location.hash !== '#/') location.hash = '#/'; }
+}
+async function deleteDiary(d) {
+  const shared = d.editors.length + d.readers.length;
+  if (!(await confirmDlg(`Eliminar «${d.name}»?`, `S'esborraran totes les seves fitxes, notes, fotos i relacions${syncOn() ? ', també del núvol' : ''}${shared ? `, i les ${shared} persones convidades ja no el veuran` : ''}. No es pot desfer.`))) return;
+  await dropDiaryLocal(d.id);
+  enqueue('diaries', d.id, d.id); // al núvol queda marcat com a esborrat
+  toast('Diari eliminat');
+  location.hash = '#/';
+}
+async function leaveDiary(d) {
+  if (!(await confirmDlg(`Treure «${d.name}» de la llista?`, 'Deixaràs de veure\'l en aquest dispositiu. Si te\'l tornen a compartir, tornarà a sortir.', 'Treu-lo'))) return;
+  lsSet('hiddenDiaries', JSON.stringify([...hiddenDiaries(), d.id]));
+  lsSet('followed', JSON.stringify(followed().filter(x => x !== d.id)));
+  await dropDiaryLocal(d.id);
+  location.hash = '#/';
+}
+// Enllaç a un diari que no tenim (públic o compartit): el busquem al núvol
+async function renderMissingDiary(id) {
+  app.innerHTML = `<header class="bar"><a class="icon-btn" href="#/" aria-label="Tots els diaris">${ICON.back}</a><h2 class="grow">Diari</h2></header>
+    <main><div class="empty" id="miss"><b>Obrint el diari…</b></div></main>`;
+  const box = $('#miss');
+  if (!window.FIREBASE_CONFIG) { box.innerHTML = '<b>Aquest diari no és en aquest dispositiu</b>'; return; }
+  if (!syncOn()) {
+    box.innerHTML = `<b>Inicia sessió per veure aquest diari</b>Els diaris compartits i públics només es poden obrir amb un compte de Google.
+      <br><br><button class="btn primary" data-act="cloud">Inicia sessió amb Google</button>`;
+    return;
+  }
+  const m = await startCloud();
+  try {
+    lsSet('hiddenDiaries', JSON.stringify(hiddenDiaries().filter(x => x !== id)));
+    await m.follow(id);
+    if (!followed().includes(id)) lsSet('followed', JSON.stringify([...followed(), id]));
+    route();
+  } catch (e) {
+    box.innerHTML = e.code === 'permission-denied' ? `<b>No tens accés a aquest diari</b>Demana a qui te l'ha passat que te'l comparteixi amb el teu correu (${esc(myEmail)}) o que el faci públic.`
+      : `<b>No s'ha trobat el diari</b>Potser l'han eliminat.`;
   }
 }
 
@@ -1504,17 +1760,33 @@ async function updateTo(v) {
 
 /* ---------- Navegació ---------- */
 let lastRoute = '';
-function route() {
+// Rutes: #/ llista de diaris · #/d/<diari> diari · #/n/<fitxa> · #/mapa[/<fitxa>]  (fitxa i mapa: del diari obert)
+let routing = 0;
+async function route() {
+  const my = ++routing;
   flush();
   graphStop?.(); graphStop = null;
   if (dlg.open) dlg.close();
   const h = location.hash.slice(1) || '/';
   const [, a, b] = h.split('/');
-  if (lastRoute === '/' && h !== '/') homeScroll = scrollY;
-  if (a === 'n' && b) { renderNode(b); if (h !== lastRoute) scrollTo(0, 0); }
-  else if (a === 'mapa') renderGraph(b);
-  else { curId = null; renderHome(); scrollTo(0, lastRoute === '/' ? scrollY : homeScroll); }
+  if (onDiaryHome() && h !== lastRoute) homeScroll = scrollY;
+  const prev = lastRoute;
+  if (a === 'd' && b) {
+    if (!S.diaries.has(b)) { lastRoute = h; document.body.classList.remove('ro'); return renderMissingDiary(b); }
+    if (b !== curDiary) { await openDiary(b); if (my !== routing) return; }
+    lsSet('seen:' + b, '1');
+    lastRoute = h;
+    document.body.classList.toggle('ro', readOnly());
+    renderHome();
+    scrollTo(0, prev === h ? scrollY : (prev.startsWith('/n/') || prev.startsWith('/mapa')) ? homeScroll : 0);
+    return;
+  }
+  if ((a === 'n' || a === 'mapa') && !curDiary) return location.replace('#/');
   lastRoute = h;
+  document.body.classList.toggle('ro', a !== undefined && a !== '' && readOnly());
+  if (a === 'n' && b) { renderNode(b); if (h !== prev) scrollTo(0, 0); }
+  else if (a === 'mapa') renderGraph(b);
+  else { curId = null; document.body.classList.remove('ro'); renderDiaries(); scrollTo(0, 0); }
 }
 addEventListener('hashchange', () => { inApp = true; route(); });
 
@@ -1528,6 +1800,12 @@ addEventListener('hashchange', () => { inApp = true; route(); });
     return;
   }
   navigator.storage?.persist?.();
+  if (wipedV3) {
+    // v2.0: les dades d'abans no tenien diari; es van esborrar en actualitzar
+    for (const k of Object.keys(localStorage)) if (/^syncTs:/.test(k)) localStorage.removeItem(k);
+    localStorage.removeItem('syncq');
+    setTimeout(() => toast('Gossip 2.0: ara tot va per diaris. Crea el primer!'), 600);
+  }
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   checkVersion();

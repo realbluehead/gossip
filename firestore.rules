@@ -1,9 +1,30 @@
 rules_version = '2';
-// Cada usuari només pot llegir i escriure les seves pròpies dades (users/{uid}/...).
+// Diaris de Gossip:
+//   diaries/{diari}: el pot llegir el propietari, els convidats (per correu, a editors o readers)
+//                    i, si és públic, qualsevol persona amb sessió iniciada. Només el propietari el canvia.
+//   diaries/{diari}/{magatzem}/{id}: el llegeix qui pot llegir el diari; l'escriuen el propietari i els editors.
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.token.email.lower(); }
+    function isOwner(d) { return signedIn() && d.owner == request.auth.uid; }
+    function canRead(d) {
+      return isOwner(d) || (signedIn() && (d.get('public', false) == true
+        || me() in d.get('editors', []) || me() in d.get('readers', [])));
+    }
+    function canEdit(d) { return isOwner(d) || (signedIn() && me() in d.get('editors', [])); }
+    function diary(did) { return get(/databases/$(database)/documents/diaries/$(did)).data; }
+
+    match /diaries/{did} {
+      allow read: if canRead(resource.data);
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update: if isOwner(resource.data) && request.resource.data.owner == request.auth.uid;
+      allow delete: if isOwner(resource.data);
+
+      match /{store}/{id} {
+        allow read: if canRead(diary(did));
+        allow write: if canEdit(diary(did));
+      }
     }
   }
 }
