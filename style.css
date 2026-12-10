@@ -1,29 +1,25 @@
 :root {
-  /* «Paper de laboratori»: clar, fred, com un informe imprès */
-  --bg: #eef2f4; --card: #fbfcfdee; --fg: #0e1a22; --muted: #5b707c; --line: #cfd9df;
-  --acc: #0a7fa8; --acc-fg: #fff; --acc-soft: #d6ecf5; --danger: #c22a3c; --warn: #b26b00;
-  --grid: #0a7fa812; --glow: transparent;
-  --av-l: 86%; --av-t: 28%;
-  --r: 4px; color-scheme: light;
-  --f-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --f-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  --f-disp: "Oxanium", "IBM Plex Sans", system-ui, sans-serif;
+  /* Visor VFD (fluorescent de buit): un sol color sobre negre, lletra de mida fixa.
+     En clar: el mateix, «imprès» sobre paper verdós. */
+  --bg: #e6efe9; --card: #f1f6f2; --fg: #0b3a2f; --muted: #5b8276; --line: #bcd3c8;
+  --acc: #0b6b55; --acc-fg: #eef5f0; --acc-soft: #d3e6dc; --danger: #a8321f; --warn: #0b6b55;
+  --grid: transparent; --glow: transparent; --tglow: none;
+  --r: 2px; color-scheme: light;
+  --f-ui: "Share Tech Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --f-mono: var(--f-ui); --f-disp: var(--f-ui);
 }
-/* Tema: automàtic (segueix el sistema), o forçat amb data-theme="light|dark" a <html> */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #05080c; --card: #0a1118e6; --fg: #d6e4ec; --muted: #6c8594; --line: #1a2833;
-    --acc: #3fd0ff; --acc-fg: #021018; --acc-soft: #0c2532; --danger: #ff5a6e; --warn: #ffb547;
-    --grid: #3fd0ff0d; --glow: #3fd0ff33;
-    --av-l: 18%; --av-t: 78%;
+    --bg: #020807; --card: #04110e; --fg: #6dffd6; --muted: #2f9078; --line: #0f3a30;
+    --acc: #6dffd6; --acc-fg: #020807; --acc-soft: #0a2a23; --danger: #ff7a66; --warn: #6dffd6;
+    --glow: #6dffd626; --tglow: 0 0 5px #6dffd666;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #05080c; --card: #0a1118e6; --fg: #d6e4ec; --muted: #6c8594; --line: #1a2833;
-  --acc: #3fd0ff; --acc-fg: #021018; --acc-soft: #0c2532; --danger: #ff5a6e; --warn: #ffb547;
-  --grid: #3fd0ff0d; --glow: #3fd0ff33;
-  --av-l: 18%; --av-t: 78%;
+  --bg: #020807; --card: #04110e; --fg: #6dffd6; --muted: #2f9078; --line: #0f3a30;
+  --acc: #6dffd6; --acc-fg: #020807; --acc-soft: #0a2a23; --danger: #ff7a66; --warn: #6dffd6;
+  --glow: #6dffd626; --tglow: 0 0 5px #6dffd666;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -287,20 +283,40 @@ dialog.viewer .vbar { display: flex; gap: 8px; justify-content: flex-end;
 #cv { position: fixed; left: 0; width: 100%; touch-action: none; display: block; }
 .graph-empty { position: fixed; inset: 40% 0 auto; }
 
-/* ---------- targetes amb marques de cantonada (estil expedient) ---------- */
-.entry, .lrow, .pcell, .composer, .pblock { position: relative; border-radius: 2px; }
-.entry::before, .lrow::before, .pcell::before, .composer::before, .pblock::before {
-  content: ""; position: absolute; inset: -1px; pointer-events: none; --c: color-mix(in srgb, var(--acc) 70%, transparent);
-  background: linear-gradient(var(--c),var(--c)) 0 0/9px 1px, linear-gradient(var(--c),var(--c)) 0 0/1px 9px,
-    linear-gradient(var(--c),var(--c)) 100% 100%/9px 1px, linear-gradient(var(--c),var(--c)) 100% 100%/1px 9px;
-  background-repeat: no-repeat; }
-.entry, .lrow, .pcell, .composer { -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+/* ---------- Visor VFD ---------- */
+html, body { font-weight: 400; font-size: 15px; letter-spacing: .02em; }
+body { background-image: radial-gradient(ellipse at 50% 0%, var(--glow), transparent 70%); background-size: 100% 100%; }
+body, input, textarea, button, dialog { text-shadow: var(--tglow); }
+b, strong, .evn, .lmid a, .h-name, .bar h1, .bar h2 { font-weight: 400 !important; }
+.unk { font-style: normal; color: var(--muted); }
+.unk::before { content: "?"; margin-right: 2px; }
+.h-alias, .h-name::placeholder { font-style: normal !important; }
+.bar { background: var(--bg); box-shadow: none; }
+.bar h1::before { content: "▮"; width: auto; height: auto; background: none; border-radius: 0; box-shadow: none; color: var(--acc); }
+.hero::before { content: "> FITXA_"; }
+/* avatars monocroms: res de colors per persona */
+.av, .av.grp { background: var(--acc-soft) !important; color: var(--fg) !important; border-radius: 2px;
+  box-shadow: inset 0 0 0 1px var(--line) !important; clip-path: none !important; font-family: var(--f-ui); }
+.av img { filter: grayscale(1) contrast(1.1); }
+:root:not([data-theme="light"]) .av img { mix-blend-mode: screen; }
+.av.grp.xl, .av.xl { border-radius: 2px; }
+.avwrap::before { display: none; }
+.avwrap .av { box-shadow: inset 0 0 0 1px var(--acc), 0 0 22px var(--glow) !important; }
+.evtag { color: var(--acc); border-color: var(--acc); }
+.btn.primary, .qsend { box-shadow: 0 0 14px var(--glow); text-shadow: none; }
+.toast { text-shadow: var(--tglow); }
+.diary::before { display: none; }
+.entry, .lrow, .pcell, .composer, .pblock { border-radius: 2px; }
+.ephoto, .evph { filter: grayscale(1) contrast(1.05); }
 .frow input:focus, .composer:focus-within, .dform input:focus, .dform textarea:focus, .search:focus {
-  border-color: var(--acc); box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 14%, transparent); }
-.bar { background: color-mix(in srgb, var(--bg) 82%, transparent);
-  border-bottom: 1px solid var(--line); box-shadow: 0 1px 0 color-mix(in srgb, var(--acc) 12%, transparent); }
-/* línies d'escaneig molt suaus, només en fosc */
+  border-color: var(--acc); box-shadow: 0 0 0 1px var(--acc); }
+dialog { border-top: 1px solid var(--acc); background: var(--bg); box-shadow: 0 0 0 1px var(--line), 0 0 40px var(--glow); }
+/* línies d'escaneig, només en fosc */
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) body::after { content: ""; } }
 :root[data-theme="dark"] body::after { content: ""; }
 body::after { position: fixed; inset: 0; pointer-events: none; z-index: 30;
-  background: repeating-linear-gradient(transparent 0 2px, #ffffff05 2px 3px); }
+  background: repeating-linear-gradient(transparent 0 2px, #00000059 2px 3px); }
+/* emojis (icones de llocs, càmera…) en el color del visor */
+.cam, .av.grp:not(:has(img)) { filter: grayscale(1) contrast(1.2); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) :is(.cam, .av.grp:not(:has(img))) { filter: grayscale(1) sepia(1) hue-rotate(115deg) saturate(2.5) brightness(1.1); } }
+:root[data-theme="dark"] :is(.cam, .av.grp:not(:has(img))) { filter: grayscale(1) sepia(1) hue-rotate(115deg) saturate(2.5) brightness(1.1); }
