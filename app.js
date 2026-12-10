@@ -80,8 +80,25 @@ async function tx(store, mode, fn, retry = true) {
 addEventListener('unhandledrejection', e => {
   if (e.reason?.name?.match(/InvalidState|Abort|QuotaExceeded|Unknown/)) toast('No s\'ha pogut desar. Recarrega l\'app i torna-ho a provar.');
 });
-const put = (s, v) => tx(s, 'readwrite', st => st.put(v));
-const del = (s, id) => tx(s, 'readwrite', st => st.delete(id));
+// rawPut/rawDel: només local (els fa servir la sincronització per aplicar canvis remots).
+// put/del: local + apuntat a la cua per pujar al núvol si hi ha la sessió iniciada.
+const rawPut = (s, v) => tx(s, 'readwrite', st => st.put(v));
+const rawDel = (s, id) => tx(s, 'readwrite', st => st.delete(id));
+const put = (s, v) => { v._ts = now(); return rawPut(s, v).then(r => { enqueue(s, v.id); return r; }); };
+const del = (s, id) => rawDel(s, id).then(r => { enqueue(s, id); return r; });
+
+/* ---------- Cua de sincronització ---------- */
+const syncOn = () => !!lsGet('syncUid');
+const syncQueue = () => { try { return JSON.parse(lsGet('syncq') || '{}'); } catch { return {}; } };
+function enqueue(store, id) {
+  if (!syncOn()) return;
+  const q = syncQueue(); q[store + '|' + id] = now() + Math.random(); lsSet('syncq', JSON.stringify(q));
+  cloud?.flushSoon();
+}
+function dequeue(key, mark) {
+  const q = syncQueue();
+  if (q[key] === mark) { delete q[key]; lsSet('syncq', JSON.stringify(q)); }
+}
 const getAll = s => tx(s, 'readonly', st => st.getAll());
 const getOne = (s, id) => tx(s, 'readonly', st => st.get(id));
 
@@ -341,6 +358,7 @@ function renderHome() {
   app.innerHTML = `
     <header class="bar home">
       <div class="brow"><h1>Gossip</h1><div class="sp"></div>
+        <span id="cdot" class="cdot" hidden></span>
         <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
         <button class="icon-btn" data-act="menu" aria-label="Menú">${ICON.more}</button></div>
@@ -355,6 +373,7 @@ function renderHome() {
     <footer class="foot"><button data-act="about">Gossip v${VERSION}</button></footer>`;
   drawActor();
   drawDiary();
+  drawCloudDot();
   $('#qf').onsubmit = e => { e.preventDefault(); submitQuick(); };
   const qt = $('#qt');
   qt.oninput = () => showValSugg();
@@ -1022,9 +1041,11 @@ async function mainMenu() {
     { k: 'exp', label: '⬆︎ Exporta una còpia de seguretat' },
     { k: 'imp', label: '⬇︎ Importa una còpia' },
     { k: 'theme', label: `◐ Tema: ${THEMES[lsGet('theme') || 'auto'].split(' (')[0]}` },
+    ...(window.FIREBASE_CONFIG ? [{ k: 'cloud', label: syncOn() ? `☁ Núvol: ${esc(cloud?.state.user?.email || 'connectant…')}` : '☁ Inicia sessió amb Google i desa al núvol' }] : []),
     { k: 'about', label: `ⓘ Quant a Gossip · v${VERSION}` },
     { k: 'reset', label: '⚠ Reset: esborra totes les dades', danger: true }], note);
   if (k === 'about') aboutMenu();
+  if (k === 'cloud') cloudMenu();
   if (k === 'exp') exportAll();
   if (k === 'imp') importAll();
   if (k === 'theme') themeMenu();
@@ -1036,18 +1057,75 @@ async function resetAll() {
   const total = S.nodes.size;
   const k = await sheet('Esborrar totes les dades?',
     [{ k: 'exp', label: '⬆︎ Primer fes una còpia de seguretat' }, { k: 'ok', label: 'Continua i esborra-ho tot', danger: true }],
-    `S'esborraran les ${total} fitxes amb totes les notes, fotos, relacions i el diari. No es pot desfer.`);
+    `S'esborraran les ${total} fitxes amb totes les notes, fotos, relacions i el diari${syncOn() ? ', també del núvol i dels altres dispositius connectats' : ''}. No es pot desfer.`);
   if (k === 'exp') return exportAll();
   if (k !== 'ok') return;
   const r = await form('Confirma el reset', [{ name: 'w', label: 'Escriu ESBORRA per confirmar' }]);
   if (!r) return;
   if (r.w.trim().toUpperCase() !== 'ESBORRA') return toast('No s\'ha esborrat res');
+  // amb el núvol actiu, cada element esborrat s'hi marca com a esborrat (així es propaga als altres dispositius)
+  if (syncOn()) for (const st of ['nodes', 'entries', 'links', 'blobs', 'log'])
+    for (const id of await tx(st, 'readonly', o => o.getAllKeys())) enqueue(st, id);
   for (const st of ['nodes', 'entries', 'links', 'blobs', 'log']) await tx(st, 'readwrite', o => o.clear());
   for (const m of Object.values(S)) m.clear();
   pos.clear(); G.shown.clear(); G.open.clear(); G.sel = null; qActor = null;
   try { localStorage.removeItem('lastNode'); } catch {}
   toast('Totes les dades esborrades');
   if (location.hash === '#/' || !location.hash) route(); else location.hash = '#/';
+}
+
+/* ---------- Núvol (Firebase) ---------- */
+let cloud = null, cloudLoading = null;
+function startCloud() {
+  if (!window.FIREBASE_CONFIG) return Promise.resolve(null);
+  return cloudLoading ||= import('./sync.js').then(async m => {
+    await m.init({
+      config: window.FIREBASE_CONFIG, S, getAll, getOne, rawPut, rawDel, toast,
+      queue: syncQueue, enqueue, dequeue, queued: (s, id) => (s + '|' + id) in syncQueue(),
+      forgetBlob: id => { const u = urlCache.get(id); if (u) URL.revokeObjectURL(u); urlCache.delete(id); },
+      changed: onRemoteChange,
+    });
+    cloud = m;
+    m.onState(drawCloudDot);
+    return m;
+  }).catch(e => { cloudLoading = null; console.warn('Núvol no disponible', e); toast('No s\'ha pogut connectar amb el núvol'); return null; });
+}
+// Canvis arribats d'un altre dispositiu: es redibuixa sense molestar si estàs escrivint
+let remoteT = 0;
+function onRemoteChange() {
+  clearTimeout(remoteT);
+  remoteT = setTimeout(() => {
+    const a = document.activeElement;
+    if (dlg.open || (a && /INPUT|TEXTAREA/.test(a.tagName) && lastRoute !== '/')) return onRemoteChange();
+    if (lastRoute === '/') drawDiary();
+    else if (curId) S.nodes.has(curId) ? renderNode(curId) : (location.hash = '#/');
+  }, 400);
+}
+// Punt d'estat a la capçalera: verd = sincronitzat, parpelleja = pujant, vermell = error
+function drawCloudDot() {
+  const el = $('#cdot'); if (!el) return;
+  const st = cloud?.state, n = cloud?.pending() || 0;
+  el.hidden = !syncOn();
+  el.className = 'cdot' + (st?.error ? ' err' : n || !st?.ready ? ' busy' : '');
+  el.title = st?.error ? 'Error del núvol: ' + st.error : n ? `${n} canvis per pujar` : 'Tot desat al núvol';
+}
+async function cloudMenu() {
+  if (!syncOn()) {
+    const m = await startCloud(); if (!m) return;
+    try { await m.signIn(); } catch (e) { return toast('No s\'ha pogut iniciar la sessió: ' + (e.code || e.message)); }
+    if (m.state.user) toast('Sessió iniciada. Desant-ho tot al núvol…');
+    return;
+  }
+  const m = await startCloud(); if (!m) return;
+  const st = m.state, n = m.pending();
+  const k = await sheet('Núvol', [{ k: 'sync', label: '↻ Sincronitza ara' }, { k: 'out', label: 'Tanca la sessió', danger: true }],
+    `Sessió: <b>${esc(st.user?.email || '…')}</b><br>Tot el que fas es desa automàticament al teu Firebase i arriba als altres dispositius on hagis iniciat la sessió.
+     <br><br>${st.error ? `<span class="pwarn">Error: ${esc(st.error)}</span>` : n ? `${n} canvis pendents de pujar.` : 'Tot està desat al núvol.'}`);
+  if (k === 'sync') { m.flush(); toast('Sincronitzant…'); }
+  if (k === 'out') {
+    if (!(await confirmDlg('Tancar la sessió?', `Les dades es queden en aquest dispositiu, però els canvis nous ja no es desaran al núvol.${n ? ` <b>Hi ha ${n} canvis que encara no s'han pujat i es perdran del núvol.</b>` : ''}`, 'Tanca la sessió'))) return;
+    await m.signOut(); drawCloudDot(); toast('Sessió tancada');
+  }
 }
 
 /* ---------- Mapa de relacions ---------- */
@@ -1417,7 +1495,7 @@ async function updateTo(v) {
   await new Promise(r => setTimeout(r, 1400));
   // «hard reload»: buida la cache de l'app, força la descàrrega dels fitxers nous i recarrega
   try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
-  await Promise.all(['./', 'index.html', 'app.js', 'style.css', 'sw.js', 'manifest.webmanifest']
+  await Promise.all(['./', 'index.html', 'app.js', 'style.css', 'firebase-config.js', 'sync.js', 'sw.js', 'manifest.webmanifest']
     .map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
   try { await (await navigator.serviceWorker?.getRegistration())?.update(); } catch {}
   location.reload();
@@ -1452,6 +1530,7 @@ addEventListener('hashchange', () => { inApp = true; route(); });
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   checkVersion();
+  if (syncOn()) startCloud();
   // en tornar a l'app (des d'una altra app o pestanya) mira si hi ha versió nova
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 })();

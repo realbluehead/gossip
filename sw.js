@@ -1,7 +1,8 @@
 // Cache de l'app per poder-la obrir sense connexió. Primer xarxa, si falla, cache.
 const CACHE = 'gossip-1.1.0';
 const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com$/;
-const ASSETS = ['./', 'index.html', 'app.js', 'style.css', 'icon.svg', 'manifest.webmanifest'];
+const FIREBASE_SDK = /^https:\/\/www\.gstatic\.com\/firebasejs\//;
+const ASSETS = ['./', 'index.html', 'app.js', 'style.css', 'firebase-config.js', 'sync.js', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -16,7 +17,8 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const origin = new URL(req.url).origin;
   // Tipografies: primer cache (no canvien), així també es veuen sense connexió
-  if (FONTS.test(origin)) {
+  // Tipografies i el codi de Firebase (versió fixa, no canvia): cache primer
+  if (FONTS.test(origin) || FIREBASE_SDK.test(req.url)) {
     e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => {
       const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); return res;
     })));

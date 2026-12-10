@@ -355,3 +355,7 @@ html { scrollbar-gutter: stable; }
 .foot { text-align: center; padding: 8px 0 calc(28px + env(safe-area-inset-bottom)); margin-top: -80px; }
 .foot button { font: 400 11px var(--f-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); padding: 6px 10px; }
 .foot button:hover { color: var(--acc); }
+/* estat del núvol */
+.cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 6px var(--acc); margin: 0 8px; flex: none; }
+.cdot.busy { animation: pulse 1s ease-in-out infinite; }
+.cdot.err { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
