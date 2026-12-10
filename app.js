@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -28,6 +28,7 @@ const ICON = {
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>',
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
+  share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M19 8v6M16 11h6"/></svg>',
   fit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
 };
 
@@ -404,6 +405,7 @@ function renderHome() {
         <span id="cdot" class="cdot" hidden></span>
         <button class="icon-btn" data-act="theme" title="Canvia clar / fosc" aria-label="Canvia clar / fosc">${isDark() ? ICON.sun : ICON.moon}</button>
         <a class="icon-btn" href="#/mapa" title="Mapa de relacions" aria-label="Mapa de relacions">${ICON.graph}</a>
+        ${window.FIREBASE_CONFIG && roleOf(S.diaries.get(curDiary)) === 'own' ? `<button class="icon-btn" data-act="share" title="Comparteix" aria-label="Comparteix">${ICON.share}</button>` : ''}
         <button class="icon-btn" data-act="dmenu" aria-label="Opcions del diari">${ICON.more}</button></div>
       ${readOnly() ? `<p class="roband">Només lectura · diari de ${esc(S.diaries.get(curDiary)?.ownerEmail || 'una altra persona')}</p>` : ''}
       <form class="qline" id="qf" autocomplete="off"${readOnly() ? ' hidden' : ''}>
@@ -829,6 +831,7 @@ document.addEventListener('click', async e => {
     case 'menu': return mainMenu();
     case 'dmenu': return diaryMenu();
     case 'new-diary': return newDiary();
+    case 'share': return S.diaries.has(curDiary) && shareDialog(S.diaries.get(curDiary));
     case 'cloud': return cloudMenu();
     case 'about': return aboutMenu();
     case 'theme': {
