@@ -435,3 +435,17 @@ mark { background: color-mix(in srgb, var(--acc) 30%, transparent); color: inher
   background: var(--bg); color: var(--fg); text-decoration: none; }
 .bday small { display: block; color: var(--muted); margin-top: 2px; }
 .bday.now { border-style: solid; background: var(--acc-soft); }
+/* Ordenació i «per esbrinar» a l'índex */
+.ixi > span:not(.av) { flex: 1; min-width: 0; }
+.ixs { margin-left: auto; padding: 4px 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--card); color: var(--fg); font: inherit; font-size: 12px; }
+.ixt { flex: none; font: 400 11px var(--f-mono); color: var(--muted); }
+.ixq { color: var(--acc); }
+/* Historial d'una fitxa */
+.hist summary { list-style: none; cursor: pointer; }
+.hist summary::-webkit-details-marker { display: none; }
+.hist summary h3::after { content: "▸"; flex: none; height: auto; background: none; transition: transform .15s; }
+.hist[open] summary h3::after { transform: rotate(90deg); }
+.hrow { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
+.hrow time { flex: none; width: 64px; font: 400 11px var(--f-mono); color: var(--muted); padding-top: 2px; }
+.hrow > div { min-width: 0; }
+.hrow .evph { max-width: 120px; }

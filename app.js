@@ -3,7 +3,7 @@
    Tot es guarda en local (IndexedDB) al dispositiu. */
 
 // Versió (semver). Es canvia amb ./release.sh, que també actualitza version.json i sw.js.
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -760,7 +760,19 @@ function evHTML(e) {
   return null;
 }
 /* ---------- Pestanyes de l'inici: Diari (cronologia) · Fitxes (índex amb cercador) ---------- */
-let homeTab = lsGet('homeTab') || 'diari', idxQ = '', idxKind = 'all';
+let homeTab = lsGet('homeTab') || 'diari', idxQ = '', idxKind = 'all', idxSort = lsGet('idxSort') || 'az';
+// Coses per esbrinar d'una fitxa: dades sense valor i persones sense nom
+const unknownsOf = n => [...(n.name?.trim() ? [] : ['Nom']), ...n.fields.filter(f => f.k.trim() && !f.v.trim()).map(f => f.k.trim())];
+// Darrera notícia d'una fitxa: la nota o el canvi més recent
+function newsMap() {
+  const m = new Map([...S.nodes.values()].map(n => [n.id, n.created || 0]));
+  for (const e of S.log.values()) for (const id of [e.node, e.other]) if (m.has(id) && e.date > m.get(id)) m.set(id, e.date);
+  return m;
+}
+function ago(t) {
+  const d = Math.floor((now() - t) / 864e5);
+  return d < 1 ? 'avui' : d === 1 ? 'ahir' : d < 30 ? `fa ${d} dies` : d < 60 ? 'fa un mes' : d < 365 ? `fa ${Math.floor(d / 30)} mesos` : d < 730 ? 'fa un any' : `fa ${Math.floor(d / 365)} anys`;
+}
 function drawTabs() {
   const el = $('#htabs'); if (!el) return;
   const np = [...S.nodes.values()].filter(isP).length, ng = S.nodes.size - np;
@@ -812,12 +824,16 @@ function drawIndex(el) {
 function drawIndexList() {
   const l = $('#ixl'); if (!l) return;
   const np = [...S.nodes.values()].filter(isP).length;
-  $('#ixk').innerHTML = [['all', 'Tot', S.nodes.size], ['p', 'Persones', np], ['g', 'Llocs i grups', S.nodes.size - np]]
-    .map(([k, t, c]) => `<button class="chip${idxKind === k ? ' on' : ''}" data-act="ixk" data-k="${k}">${t} ${c}</button>`).join('');
+  const nq = [...S.nodes.values()].filter(n => unknownsOf(n).length).length;
+  $('#ixk').innerHTML = [['all', 'Tot', S.nodes.size], ['p', 'Persones', np], ['g', 'Llocs i grups', S.nodes.size - np], ...(nq ? [['q', 'Per esbrinar', nq]] : [])]
+    .map(([k, t, c]) => `<button class="chip${idxKind === k ? ' on' : ''}" data-act="ixk" data-k="${k}">${t} ${c}</button>`).join('')
+    + `<select class="ixs" id="ixs" aria-label="Ordena">${[['az', 'A–Z'], ['new', 'Novetats'], ['old', 'Fa temps que no en sé res'], ['big', 'Més relacions']]
+      .map(([k, t]) => `<option value="${k}"${idxSort === k ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  $('#ixs').onchange = e => { idxSort = e.target.value; lsSet('idxSort', idxSort); drawIndexList(); };
   const toks = norm(idxQ).split(/\s+/).filter(Boolean);
   const rows = [];
   for (const n of S.nodes.values()) {
-    if (idxKind === 'p' && !isP(n) || idxKind === 'g' && isP(n)) continue;
+    if (idxKind === 'p' && !isP(n) || idxKind === 'g' && isP(n) || idxKind === 'q' && !unknownsOf(n).length) continue;
     if (!toks.length) { rows.push({ n, sc: 0 }); continue; }
     const name = norm(nameOf(n) + ' ' + (n.alias || ''));
     const parts = [...n.fields.map(f => ({ t: `${f.k}: ${f.v}` })), ...entriesOf(n.id).map(e => ({ t: e.text || '' })),
@@ -828,7 +844,10 @@ function drawIndexList() {
     const hit = sc ? null : parts.find(p => toks.some(t => norm(p.t).includes(t)));
     rows.push({ n, sc, hit: hit?.t });
   }
-  rows.sort((a, b) => b.sc - a.sc || nameOf(a.n).localeCompare(nameOf(b.n), 'ca'));
+  const news = idxSort === 'new' || idxSort === 'old' ? newsMap() : null;
+  const ord = { new: (a, b) => news.get(b.n.id) - news.get(a.n.id), old: (a, b) => news.get(a.n.id) - news.get(b.n.id),
+    big: (a, b) => linksOf(b.n.id).length - linksOf(a.n.id).length }[idxSort];
+  rows.sort((a, b) => b.sc - a.sc || (ord ? ord(a, b) : 0) || nameOf(a.n).localeCompare(nameOf(b.n), 'ca'));
   const mark = txt => {
     // ressalta les paraules buscades (sense tenir en compte accents) en un tros curt de text
     let t = txt; const nt = norm(t);
@@ -840,9 +859,11 @@ function drawIndexList() {
     return html + esc(t.slice(j));
   };
   l.innerHTML = rows.length ? rows.map(({ n, hit }) => {
-    const k = linksOf(n.id).length, ne = entriesOf(n.id).length;
+    const k = linksOf(n.id).length, ne = entriesOf(n.id).length, uk = idxKind === 'q' && unknownsOf(n);
+    const info = hit ? mark(hit) : uk ? `<span class="ixq">Falta: ${esc(uk.join(', '))}</span>`
+      : esc(subline(n) || `${k} ${k === 1 ? 'relació' : 'relacions'}${ne ? ` · ${ne} ${ne === 1 ? 'nota' : 'notes'}` : ''}`);
     return `<a class="sitem ixi" href="#/n/${n.id}">${avatar(n, 'sm')}<span><b>${nameHTML(n)}</b>
-      <small>${hit ? mark(hit) : esc(subline(n) || `${k} ${k === 1 ? 'relació' : 'relacions'}${ne ? ` · ${ne} ${ne === 1 ? 'nota' : 'notes'}` : ''}`)}</small></span></a>`;
+      <small>${info}</small></span>${news ? `<time class="ixt">${ago(news.get(n.id))}</time>` : ''}</a>`;
   }).join('') : `<p class="muted gnone">Cap fitxa coincideix amb «${esc(idxQ)}».</p>`;
   hydrate(l);
 }
@@ -903,6 +924,31 @@ function notesSec(n) {
       ${e.text ? `<p>${esc(e.text)}</p>` : ''}</article>`).join('')}</section>`;
 }
 
+// Historial d'una fitxa: tot el que ha passat amb ella (dades, relacions, noms…), del més nou al més vell
+function histSec(n) {
+  const evs = [...S.log.values()].filter(e => e.node === n.id || e.other === n.id).sort((a, b) => b.date - a.date);
+  const rows = evs.map(e => [e, evHTML(e)]).filter(x => x[1]);
+  if (!rows.length) return '';
+  return `<section><details class="hist"><summary><h3>Historial <span>${rows.length}</span></h3></summary>
+    ${rows.map(([e, body]) => `<div class="hrow"><time>${esc(dayLabel(e.date))}</time><div>${body}</div></div>`).join('')}</details></section>`;
+}
+// La fitxa en text pla, per enviar-la o enganxar-la a una altra banda
+function nodeText(n) {
+  const L = [nameOf(n) + (n.name && n.alias ? ` (${n.alias})` : '')];
+  const fs = n.fields.filter(f => f.k.trim() && f.v.trim());
+  if (fs.length) L.push('', ...fs.map(f => `${f.k}: ${f.v}`));
+  const ls = linksOf(n.id);
+  if (ls.length) L.push('', 'Relacions:', ...ls.map(x => `- ${nameOf(x.other)}${x.link.label ? ` (${x.link.label})` : ''}`));
+  const es = entriesOf(n.id).filter(e => e.text);
+  if (es.length) L.push('', 'Notes:', ...es.map(e => `- ${new Date(e.date).toLocaleDateString('ca')}: ${e.text}`));
+  return L.join('\n');
+}
+async function shareNode(n) {
+  const text = nodeText(n);
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) { try { await navigator.share({ title: nameOf(n), text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(text); toast('Fitxa copiada'); } catch { toast("No s'ha pogut copiar"); }
+}
+
 let curId = null;
 function renderNode(id) {
   const n = S.nodes.get(id);
@@ -942,7 +988,7 @@ function renderNode(id) {
       <h2 class="grow ell" id="ttl">${esc(nameOf(n))}</h2>
       <a class="icon-btn" href="#/mapa/${n.id}" title="Veure al mapa" aria-label="Veure al mapa">${ICON.graph}</a>
       <button class="icon-btn" data-act="node-menu" aria-label="Opcions">${ICON.more}</button></header>
-    <main class="node">${hero}${body}</main>`;
+    <main class="node">${hero}${body}${histSec(n)}</main>`;
   hydrate(app);
 }
 
@@ -1057,8 +1103,9 @@ document.addEventListener('click', async e => {
     }
     case 'photo': return photoMenu(n);
     case 'node-menu': {
-      const k = await sheet(nameOf(n), [{ k: 'merge', label: '⇄ És la mateixa que una altra fitxa…' },
+      const k = await sheet(nameOf(n), [{ k: 'text', label: '⧉ Copia la fitxa com a text' }, { k: 'merge', label: '⇄ És la mateixa que una altra fitxa…' },
         { k: 'del', label: `Elimina ${isP(n) ? 'aquesta persona' : 'aquest lloc/grup'}`, danger: true }]);
+      if (k === 'text') return shareNode(n);
       if (k === 'merge') {
         const other = await pick({ title: `Fusiona «${nameOf(n)}» amb…`, kind: n.kind, exclude: new Set([n.id]) });
         if (!other?.id) return;
